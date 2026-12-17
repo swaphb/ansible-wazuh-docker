@@ -1,0 +1,84 @@
+---
+- name: Create the ingress registry
+  ansible.builtin.file:
+    path: /etc/container-ingress/registry
+    state: directory
+    mode: "0755"
+
+- name: Record this service's published ports
+  ansible.builtin.copy:
+    dest: "/etc/container-ingress/registry/{{ wazuh_name }}.json"
+    mode: "0644"
+    content: >-
+      {{ {'service': wazuh_name, 'engine': wazuh_container_engine, 'scope': wazuh_engine_user,
+          'rootless': wazuh_podman_rootless | bool, 'backend': wazuh_ingress_backend,
+          'ports': wazuh_ingress_ports | default([])} | to_nice_json }}
+
+- name: List published container ports on the host
+  ansible.builtin.command:
+    argv: "{{ wazuh_container_cli + ['ps', '--format', wazuh_ps_format] }}"
+  become: true
+  become_user: "{{ wazuh_user if wazuh_podman_rootless else 'root' }}"
+  environment: "{{ wazuh_engine_env }}"
+  register: wazuh_audit_ps
+  changed_when: false
+  check_mode: false
+  when: wazuh_published_port_audit != 'off'
+
+- name: Find every registered service
+  ansible.builtin.find:
+    paths: /etc/container-ingress/registry
+    patterns: ["*.json"]
+  register: wazuh_audit_registry_files
+  when: wazuh_published_port_audit != 'off'
+
+- name: Read every registered service
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ wazuh_audit_registry_files.files | default([]) }}"
+  register: wazuh_audit_registry
+  when: wazuh_published_port_audit != 'off'
+
+- name: Find publications no service registered
+  ansible.builtin.set_fact:
+    wazuh_audit_unregistered: >-
+      {%- set registered = [] -%}
+      {%- for f in wazuh_audit_registry.results | default([]) -%}
+      {%- set reg = f.content | b64decode | from_json -%}
+      {%- if reg.engine | default('') == wazuh_container_engine and reg.scope | default('') == wazuh_engine_user -%}
+      {%- for p in reg.ports -%}
+      {%- set _ = registered.append(p.proto ~ '/' ~ p.port ~ '/' ~ p.bind) -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set found = [] -%}
+      {%- for line in wazuh_audit_ps.stdout_lines | default([]) -%}
+      {%- set cols = (line ~ '\t').split('\t') -%}
+      {%- for entry in cols[1].split(', ') if '->' in entry -%}
+      {%- set host = entry.split('->')[0] -%}
+      {%- set addr = host.rsplit(':', 1)[0] | replace('[', '') | replace(']', '') -%}
+      {%- set hp = host.rsplit(':', 1)[1].split('-') -%}
+      {%- set proto = entry.split('/')[-1] -%}
+      {%- for port in range(hp[0] | int, (hp[-1] | int) + 1) -%}
+      {%- set wildcard = '::' if ':' in addr else '0.0.0.0' -%}
+      {%- if addr not in ['127.0.0.1', '::1']
+            and (proto ~ '/' ~ port ~ '/' ~ addr) not in registered
+            and (proto ~ '/' ~ port ~ '/' ~ wildcard) not in registered -%}
+      {%- set _ = found.append(cols[0] ~ ' ' ~ (('[' ~ addr ~ ']') if ':' in addr else addr) ~ ':' ~ port ~ '/' ~ proto) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ found | unique | list }}
+  when: wazuh_published_port_audit != 'off'
+
+- name: Report publications without an ingress policy
+  ansible.builtin.debug:
+    msg: "WARNING: published ports with no registered ingress policy: {{ wazuh_audit_unregistered }}"
+  when: wazuh_published_port_audit == 'warn' and wazuh_audit_unregistered | default([]) | length > 0
+
+- name: Fail on publications without an ingress policy
+  ansible.builtin.assert:
+    that: wazuh_audit_unregistered | default([]) | length == 0
+    fail_msg: "Published ports with no registered ingress policy: {{ wazuh_audit_unregistered }}"
+  when: wazuh_published_port_audit == 'fail'

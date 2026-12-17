@@ -1,0 +1,379 @@
+---
+- name: Assert the OS family is supported
+  ansible.builtin.assert:
+    that:
+      - ansible_os_family in ['Debian', 'RedHat']
+    fail_msg: "Unsupported OS family: {{ ansible_os_family }}. Supported families: Debian, RedHat."
+  tags:
+    - always
+
+- name: Assert the engine combination is supported
+  ansible.builtin.assert:
+    that:
+      - wazuh_container_engine in ['docker', 'podman']
+      - wazuh_container_engine != 'podman' or ansible_os_family == 'RedHat'
+      - not (wazuh_podman_rootless | bool) or wazuh_container_engine == 'podman'
+      - not (wazuh_podman_rootless | bool and wazuh_arcane_agent_enabled | bool)
+      - not (wazuh_podman_rootless | bool and wazuh_tailscale_enabled | bool and not (wazuh_tailscale_userspace | bool))
+    fail_msg: >-
+      Unsupported engine combination: {{ ansible_os_family }} / {{ wazuh_container_engine }} /
+      rootless={{ wazuh_podman_rootless }} / arcane_agent={{ wazuh_arcane_agent_enabled }} /
+      tailscale={{ wazuh_tailscale_enabled }} (userspace={{ wazuh_tailscale_userspace }}).
+      Podman is supported on RedHat-family hosts only, and rootless Podman cannot run the
+      Arcane Pangolin machine client or kernel-mode Tailscale.
+  tags:
+    - always
+
+- name: Assert the firewall and ingress backend combination is supported
+  ansible.builtin.assert:
+    that:
+      - wazuh_firewall_backend == ('firewalld' if ansible_os_family == 'RedHat' else 'ufw')
+      - wazuh_ingress_backend in ['docker-user', 'nftables', 'host-input']
+      - wazuh_ingress_backend != 'docker-user' or (wazuh_firewall_backend == 'ufw' and wazuh_container_engine == 'docker')
+      - wazuh_ingress_backend != 'host-input' or (wazuh_container_engine == 'podman' and wazuh_podman_rootless | bool)
+      - wazuh_published_port_audit in ['warn', 'fail', 'off']
+    fail_msg: >-
+      Unsupported combination: {{ ansible_os_family }} / {{ wazuh_firewall_backend }} /
+      {{ wazuh_container_engine }} (rootless={{ wazuh_podman_rootless }}) / ingress {{ wazuh_ingress_backend }}.
+  tags:
+    - always
+
+- name: Assert Traefik configuration is valid when enabled
+  ansible.builtin.assert:
+    that:
+      - wazuh_traefik_tls_mode in ['dns01', 'passthrough']
+      - wazuh_traefik_tls_mode != 'dns01' or (wazuh_traefik_domain | length > 0)
+      - wazuh_traefik_tls_mode != 'dns01' or (wazuh_traefik_acme_email | length > 0)
+      - wazuh_traefik_tls_mode != 'dns01' or (wazuh_traefik_dns_provider | length > 0)
+      - wazuh_traefik_tls_mode != 'dns01' or (wazuh_traefik_dns_env | length > 0)
+    fail_msg: >-
+      Traefik dns01 mode requires wazuh_traefik_domain, wazuh_traefik_acme_email,
+      wazuh_traefik_dns_provider, and wazuh_traefik_dns_env.
+  when: wazuh_traefik_enabled | bool
+  tags:
+    - always
+
+- name: Assert Pangolin Newt configuration is valid when enabled
+  ansible.builtin.assert:
+    that:
+      - wazuh_newt_endpoint | length > 0
+      - wazuh_newt_id | length > 0
+      - wazuh_newt_secret | length > 0
+    fail_msg: >-
+      Pangolin Newt requires wazuh_newt_endpoint, wazuh_newt_id, and wazuh_newt_secret.
+  when: wazuh_newt_enabled | bool
+  tags:
+    - always
+
+- name: Assert Tailscale configuration is valid when enabled
+  ansible.builtin.assert:
+    that:
+      - wazuh_tailscale_hostname | length > 0
+      - wazuh_tailscale_authkey | length > 0
+    fail_msg: >-
+      Tailscale sidecar requires wazuh_tailscale_hostname and wazuh_tailscale_authkey.
+  when: wazuh_tailscale_enabled | bool
+  tags:
+    - always
+
+- name: Assert Arcane Agent and Pangolin CLI configuration is valid when enabled
+  ansible.builtin.assert:
+    that:
+      - wazuh_arcane_agent_token | length > 0
+      - wazuh_arcane_agent_transport in ['auto', 'grpc', 'websocket', 'poll']
+      - wazuh_pangolin_client_endpoint | length > 0
+      - wazuh_pangolin_client_id | length > 0
+      - wazuh_pangolin_client_secret | length > 0
+    fail_msg: >-
+      Arcane Agent requires wazuh_arcane_agent_token, a valid wazuh_arcane_agent_transport,
+      wazuh_pangolin_client_endpoint, wazuh_pangolin_client_id, and wazuh_pangolin_client_secret.
+  when: wazuh_arcane_agent_enabled | bool
+  tags:
+    - always
+
+- name: Assert OIDC and Pocket ID configuration is valid when enabled
+  ansible.builtin.assert:
+    that:
+      - wazuh_oidc_base_redirect_url | length > 0
+      - >-
+        (wazuh_pocketid_bootstrap_enabled | bool
+         and wazuh_pocketid_url | length > 0
+         and wazuh_pocketid_api_key | length > 0)
+        or (not (wazuh_pocketid_bootstrap_enabled | bool)
+            and (wazuh_oidc_connect_url | length > 0 or wazuh_pocketid_url | length > 0)
+            and wazuh_oidc_client_id | length > 0
+            and wazuh_oidc_client_secret | length > 0)
+    fail_msg: >-
+      OIDC requires wazuh_oidc_base_redirect_url and either Pocket ID bootstrap
+      (wazuh_pocketid_url + wazuh_pocketid_api_key) or manual OIDC credentials
+      (wazuh_oidc_connect_url/wazuh_pocketid_url + wazuh_oidc_client_id + wazuh_oidc_client_secret).
+  when: wazuh_oidc_enabled | bool
+  tags:
+    - always
+
+- name: Bootstrap the non-root service user
+  ansible.builtin.include_tasks: user.yml
+  tags:
+    - user
+    - bootstrap
+
+- name: Look up the service user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ wazuh_user }}"
+  tags:
+    - always
+
+- name: Derive engine facts
+  ansible.builtin.set_fact:
+    wazuh_user_uid: "{{ getent_passwd[wazuh_user][1] }}"
+    wazuh_container_cli: ["{{ wazuh_container_engine }}"]
+    wazuh_compose_cmd: "{{ ['docker', 'compose'] if wazuh_container_engine == 'docker' else ['/usr/local/bin/docker-compose'] }}"
+    wazuh_engine_user: "{{ wazuh_user if wazuh_podman_rootless | bool else 'root' }}"
+    wazuh_selinux_active: >-
+      {{ wazuh_selinux_manage | bool and ansible_selinux is mapping
+         and ansible_selinux.status | default('disabled') == 'enabled' }}
+  tags:
+    - always
+
+- name: Derive the engine environment
+  ansible.builtin.set_fact:
+    wazuh_engine_env: >-
+      {{ {} if wazuh_container_engine == 'docker' else
+         ({'DOCKER_HOST': 'unix:///run/user/' ~ wazuh_user_uid ~ '/podman/podman.sock',
+           'XDG_RUNTIME_DIR': '/run/user/' ~ wazuh_user_uid}
+          if wazuh_podman_rootless | bool else
+          {'DOCKER_HOST': 'unix:///run/podman/podman.sock'}) }}
+  tags:
+    - always
+
+- name: Decide whether host ports should be published
+  ansible.builtin.set_fact:
+    wazuh_should_publish_ports: >-
+      {{ (wazuh_publish_port | default(true) | bool)
+         and ((wazuh_traefik_enabled | bool)
+              or (not (wazuh_newt_enabled | bool) and not (wazuh_tailscale_enabled | bool))) }}
+  tags:
+    - always
+
+- name: Assemble raw published ports list
+  ansible.builtin.set_fact:
+    wazuh_raw_published_ports: >-
+      {{ (wazuh_published_ports
+          + ([{'name': 'http_redirect', 'port': 80, 'internal_port': 80, 'proto': 'tcp',
+               'bind': wazuh_effective_bind,
+               'allow_from': (wazuh_firewall_service_from if wazuh_firewall_allow_svc_port else [])}]
+             if (wazuh_traefik_enabled | bool
+                 and wazuh_traefik_enable_http_redirect | bool
+                 and (wazuh_published_ports | selectattr('port', 'equalto', 80) | list | length == 0))
+             else []))
+         if wazuh_should_publish_ports | bool else [] }}
+    wazuh_ingress_ports: []
+  tags:
+    - always
+
+- name: Normalize published ports
+  ansible.builtin.set_fact:
+    wazuh_ingress_ports: >-
+      {{ wazuh_ingress_ports + [item | combine({
+           'name': item.name | default(wazuh_name) | regex_replace('[^A-Za-z0-9_]', '_'),
+           'port': item.port | int,
+           'internal_port': item.internal_port | default(item.port) | int,
+           'proto': wazuh_pub_proto,
+           'bind': wazuh_pub_bind,
+           'allow_from': item.allow_from | default([]),
+           'external': wazuh_pub_bind not in ['127.0.0.1', '::1'],
+           'id': (wazuh_pub_proto ~ '/' ~ (item.port | int) ~ '/' ~ wazuh_pub_bind) | hash('sha1') | truncate(6, true, '', 0) })] }}
+  loop: "{{ wazuh_raw_published_ports }}"
+  vars:
+    wazuh_pub_proto: "{{ item.proto | default('tcp') }}"
+    wazuh_pub_bind: "{{ item.bind | default(wazuh_effective_bind) }}"
+  tags:
+    - always
+
+- name: Assert published ports are well formed
+  ansible.builtin.assert:
+    that:
+      - item.proto in ['tcp', 'udp']
+      - item.port | int > 0 and item.port | int < 65536
+      - item.allow_from is iterable and item.allow_from is not string
+  loop: "{{ wazuh_ingress_ports | default([]) }}"
+  tags:
+    - always
+
+- name: Assert every publication is unique
+  ansible.builtin.assert:
+    that: wazuh_ingress_ports | default([]) | map(attribute='id') | unique | list | length == wazuh_ingress_ports | default([]) | length
+    fail_msg: Two entries in wazuh_published_ports use the same proto, port, and bind.
+  tags:
+    - always
+
+- name: Install and configure Docker
+  ansible.builtin.include_tasks: engine_docker.yml
+  when:
+    - wazuh_install_engine | bool
+    - wazuh_container_engine == 'docker'
+  tags:
+    - engine
+    - docker
+
+- name: Install and configure Podman
+  ansible.builtin.include_tasks: engine_podman.yml
+  when:
+    - wazuh_install_engine | bool
+    - wazuh_container_engine == 'podman'
+  tags:
+    - engine
+    - podman
+
+- name: Configure SELinux labels and booleans
+  ansible.builtin.include_tasks: selinux.yml
+  when: wazuh_selinux_active | bool
+  tags:
+    - selinux
+
+- name: Configure host hardening
+  ansible.builtin.include_tasks: hardening.yml
+  tags:
+    - hardening
+
+- name: Check whether the other host firewall is running
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ 'ufw' if wazuh_firewall_backend == 'firewalld' else 'firewalld' }}"]
+  register: wazuh_other_firewall
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: wazuh_firewall_enabled | bool
+  tags:
+    - firewall
+
+- name: Refuse to run two host firewalls
+  ansible.builtin.assert:
+    that: wazuh_other_firewall.stdout | trim != 'active'
+    fail_msg: "Disable {{ 'ufw' if wazuh_firewall_backend == 'firewalld' else 'firewalld' }} before applying this role."
+  when: wazuh_firewall_enabled | bool
+  tags:
+    - firewall
+
+- name: Configure UFW host firewall
+  ansible.builtin.include_tasks: firewall_ufw.yml
+  when:
+    - wazuh_firewall_enabled | bool
+    - wazuh_firewall_backend == 'ufw'
+  tags:
+    - firewall
+
+- name: Configure firewalld host firewall
+  ansible.builtin.include_tasks: firewall_firewalld.yml
+  when:
+    - wazuh_firewall_enabled | bool
+    - wazuh_firewall_backend == 'firewalld'
+  tags:
+    - firewall
+
+- name: Guarded ingress backend switch and policy enforcement
+  when:
+    - wazuh_firewall_enabled | bool
+    - wazuh_ingress_backend != 'host-input'
+  tags:
+    - firewall
+    - ingress
+  block:
+    - name: Find this service's artifacts from each ingress backend
+      ansible.builtin.stat:
+        path: "{{ item.value }}"
+      loop: >-
+        {{ {'docker-user': '/etc/ufw/docker-user.d/' ~ wazuh_name ~ '.jump',
+            'nftables': '/etc/nftables.d/' ~ wazuh_name ~ '-ingress.nft'} | dict2items }}
+      register: wazuh_ingress_artifacts
+
+    - name: List backends other than the selected one that still hold artifacts
+      ansible.builtin.set_fact:
+        wazuh_ingress_stale_backends: >-
+          {{ wazuh_ingress_artifacts.results | selectattr('stat.exists')
+             | map(attribute='item.key') | reject('equalto', wazuh_ingress_backend) | list }}
+
+    - name: Refuse to switch ingress backends without the migration flag
+      ansible.builtin.assert:
+        that: wazuh_ingress_stale_backends | length == 0 or wazuh_ingress_backend_migrate | bool
+        fail_msg: >-
+          {{ wazuh_name }} is currently filtered by {{ wazuh_ingress_stale_backends | join(', ') }}, but
+          wazuh_ingress_backend is {{ wazuh_ingress_backend }}. Switching backends on a deployed host
+          changes which subsystem enforces the policy. Other services on the host keep their own
+          backend, and the two backends must never both filter the same port. Set
+          wazuh_ingress_backend_migrate: true to bring up {{ wazuh_ingress_backend }} first and then
+          remove this service's {{ wazuh_ingress_stale_backends | join(', ') }} artifacts.
+
+    - name: Apply the selected ingress backend
+      ansible.builtin.include_tasks: "ingress_{{ wazuh_ingress_backend | replace('-', '_') }}.yml"
+      vars:
+        wazuh_ingress_state: present
+
+    - name: Load the selected backend's policy before tearing anything down
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read the live DOCKER-USER chain after loading the new policy
+      ansible.builtin.command:
+        argv: [iptables, -S, DOCKER-USER]
+      register: wazuh_migrate_live_du
+      changed_when: false
+      check_mode: false
+      when:
+        - wazuh_ingress_stale_backends | length > 0
+        - wazuh_ingress_backend == 'docker-user'
+        - not ansible_check_mode
+
+    - name: Read the live nftables table after loading the new policy
+      ansible.builtin.command:
+        argv: [nft, list, table, inet, "{{ wazuh_nft_table }}"]
+      register: wazuh_migrate_live_nft
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - wazuh_ingress_stale_backends | length > 0
+        - wazuh_ingress_backend == 'nftables'
+        - not ansible_check_mode
+
+    - name: Refuse to tear down the old backend until the new policy is live
+      ansible.builtin.assert:
+        that:
+          - >-
+            wazuh_ingress_backend != 'docker-user'
+            or (wazuh_migrate_live_du.stdout_lines
+                | select('search', 'docker-user-registry:' ~ wazuh_name ~ '"?(\s|$)') | list | length)
+               == (wazuh_ingress_ports | default([]) | selectattr('external')
+                   | rejectattr('bind', 'search', ':') | list | length)
+          - >-
+            wazuh_ingress_backend != 'nftables'
+            or wazuh_migrate_live_nft.rc == 0
+            or (wazuh_ingress_ports | default([]) | selectattr('external') | list | length) == 0
+        fail_msg: >-
+          The {{ wazuh_ingress_backend }} policy for {{ wazuh_name }} is not live yet, so the
+          {{ wazuh_ingress_stale_backends | join(', ') }} policy stays in place. Fix the new backend and rerun.
+      when:
+        - wazuh_ingress_stale_backends | length > 0
+        - not ansible_check_mode
+
+    - name: Tear down this service's artifacts in other backends
+      ansible.builtin.include_tasks: "ingress_{{ item | replace('-', '_') }}.yml"
+      loop: "{{ wazuh_ingress_stale_backends }}"
+      vars:
+        wazuh_ingress_state: absent
+
+- name: Deploy and verify the Wazuh stack
+  ansible.builtin.include_tasks: wazuh.yml
+  tags:
+    - wazuh
+
+- name: Configure OIDC and Pocket ID authentication
+  ansible.builtin.include_tasks: oidc.yml
+  when: wazuh_oidc_enabled | bool
+  tags:
+    - oidc
+
+- name: Record published ports and run the published-port audit
+  ansible.builtin.include_tasks: audit.yml
+  tags:
+    - audit

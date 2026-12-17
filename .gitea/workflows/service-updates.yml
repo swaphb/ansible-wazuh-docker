@@ -1,0 +1,48 @@
+name: Service Updates
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+jobs:
+  update-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix (container-safe)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v nix >/dev/null 2>&1; then
+            mkdir -m 0755 -p /nix /etc/nix
+            printf 'experimental-features = nix-command flakes\nsandbox = false\nfilter-syscalls = false\nbuild-users-group =\n' > /etc/nix/nix.conf
+            curl -fsSL https://nixos.org/nix/install -o /tmp/nix-install.sh
+            test -s /tmp/nix-install.sh
+            USER=root sh /tmp/nix-install.sh --no-daemon --yes
+            rm -f /tmp/nix-install.sh
+            echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+            echo "/nix/var/nix/profiles/default/bin" >> "$GITHUB_PATH"
+          fi
+          PATH="$HOME/.nix-profile/bin:/nix/var/nix/profiles/default/bin:$PATH" nix --version
+
+      - name: Discover and apply upstream service pin updates
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN || '' }}
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GITEA_API_URL: ${{ github.api_url }}
+          GITEA_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          nix develop --command bash -euo pipefail -c '
+            python3 scripts/update-service-pins.py --apply --require-nix
+            python3 scripts/validate-service-images.py
+            python3 scripts/test-ci-guards.py
+            python3 scripts/validate-compose-variants.py --require-nix
+            python3 scripts/create-service-update-pr.py
+          '

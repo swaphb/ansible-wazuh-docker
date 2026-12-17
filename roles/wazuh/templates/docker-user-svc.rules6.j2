@@ -1,0 +1,12 @@
+# {{ wazuh_name }} direct-mode IPv6 ingress policy, managed by ansible-{{ wazuh_name }}
+*filter
+{% for p in wazuh_ingress_ports if p.external and ':' in p.bind %}
+:{{ wazuh_fw_chain }}-{{ p.id }} - [0:0]
+-F {{ wazuh_fw_chain }}-{{ p.id }}
+-A {{ wazuh_fw_chain }}-{{ p.id }} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+{% for cidr in p.allow_from if ':' in cidr %}
+-A {{ wazuh_fw_chain }}-{{ p.id }} -s {{ cidr }} -j RETURN
+{% endfor %}
+-A {{ wazuh_fw_chain }}-{{ p.id }} -m comment --comment "{{ wazuh_name }}:{{ p.name }} {{ p.proto }}/{{ p.port }} on {{ p.bind }}" -j DROP
+{% endfor %}
+COMMIT

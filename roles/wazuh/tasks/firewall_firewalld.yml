@@ -1,0 +1,188 @@
+---
+- name: Install firewalld
+  ansible.builtin.package:
+    name: firewalld
+    state: present
+
+- name: Check whether firewalld is running
+  ansible.builtin.command:
+    argv: [systemctl, is-active, firewalld]
+  register: wazuh_firewalld_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Choose the online or offline firewalld command
+  ansible.builtin.set_fact:
+    wazuh_fwcmd: "{{ ['firewall-cmd', '--permanent'] if wazuh_firewalld_active.stdout | trim == 'active' else ['firewall-offline-cmd'] }}"
+
+- name: Read the firewalld default zone
+  ansible.builtin.command:
+    argv: "{{ wazuh_fwcmd[:1] + ['--get-default-zone'] }}"
+  register: wazuh_firewalld_default_zone
+  changed_when: false
+  check_mode: false
+
+- name: Set the effective zone
+  ansible.builtin.set_fact:
+    wazuh_firewalld_zone_effective: "{{ wazuh_firewalld_zone if wazuh_firewalld_zone | length > 0 else wazuh_firewalld_default_zone.stdout | trim }}"
+
+- name: Reject rule fields firewalld cannot express
+  ansible.builtin.assert:
+    that:
+      - item.direction | default('in') == 'in'
+      - item.interface | default('') | length == 0
+      - item.rule | default('allow') in ['allow', 'deny', 'reject', 'limit']
+    fail_msg: >-
+      Cannot translate {{ item }} to firewalld. direction: out needs a firewalld policy, and
+      interface rules need the interface bound to a zone and zone: set on the rule.
+  loop: "{{ wazuh_firewall_rules }}"
+
+- name: Start from the user rules
+  ansible.builtin.set_fact:
+    wazuh_firewalld_source_rules: "{{ wazuh_firewall_rules }}"
+
+- name: Add one SSH rule per allowed source when SSH is restricted
+  ansible.builtin.set_fact:
+    wazuh_firewalld_source_rules: "{{ wazuh_firewalld_source_rules + [{'rule': 'allow', 'port': wazuh_ssh_port, 'proto': 'tcp', 'from_ip': item}] }}"
+  loop: "{{ [] if 'any' in wazuh_firewall_ssh_from else wazuh_firewall_ssh_from }}"
+
+- name: Add host-input rules for rootless published ports
+  ansible.builtin.set_fact:
+    wazuh_firewalld_source_rules: >-
+      {{ wazuh_firewalld_source_rules + [{'rule': 'allow', 'port': item.0.port, 'proto': item.0.proto, 'from_ip': item.1}
+         | combine({'to_ip': item.0.bind} if item.0.bind not in ['0.0.0.0', '::'] else {})] }}
+  loop: "{{ (wazuh_ingress_ports | default([]) | selectattr('external')) | subelements('allow_from') }}"
+  when:
+    - wazuh_ingress_backend == 'host-input'
+    - (':' in item.1) == (':' in item.0.bind)
+
+- name: Start the desired items with SSH access for everyone when SSH is not restricted
+  ansible.builtin.set_fact:
+    wazuh_firewalld_desired: >-
+      {{ [] if 'any' not in wazuh_firewall_ssh_from else
+         [{'zone': wazuh_firewalld_zone_effective, 'kind': 'service', 'value': 'ssh'}
+          if wazuh_ssh_port | int == 22 else
+          {'zone': wazuh_firewalld_zone_effective, 'kind': 'port', 'value': (wazuh_ssh_port | string) ~ '/tcp'}] }}
+
+- name: Translate rules to firewalld rich rules
+  ansible.builtin.set_fact:
+    wazuh_firewalld_desired: "{{ wazuh_firewalld_desired + (lookup('ansible.builtin.template', 'firewalld-rich-rules.j2') | from_json) }}"
+  loop: "{{ wazuh_firewalld_source_rules }}"
+  loop_control:
+    loop_var: wazuh_rule
+
+- name: Read this service's previous firewalld state
+  ansible.builtin.slurp:
+    src: "/etc/container-ingress/firewalld/{{ wazuh_name }}.json"
+  register: wazuh_firewalld_state_raw
+  failed_when: false
+
+- name: Find other services' firewalld state
+  ansible.builtin.find:
+    paths: /etc/container-ingress/firewalld
+    patterns: ["*.json"]
+    excludes: ["{{ wazuh_name }}.json"]
+  register: wazuh_firewalld_other_files
+
+- name: Read other services' firewalld state
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ wazuh_firewalld_other_files.files | default([]) }}"
+  register: wazuh_firewalld_other_raw
+
+- name: Index desired, previously owned, and protected items
+  ansible.builtin.set_fact:
+    wazuh_firewalld_desired_keys: "{{ wazuh_firewalld_desired | map('to_json', sort_keys=True) | list }}"
+    wazuh_firewalld_prev_owned: >-
+      {{ (wazuh_firewalld_state_raw.content | b64decode | from_json).owned
+         if wazuh_firewalld_state_raw.content is defined else [] }}
+    wazuh_firewalld_protected_keys: >-
+      {{ wazuh_firewalld_other_raw.results | default([]) | map(attribute='content') | map('b64decode') | map('from_json')
+         | map(attribute='desired') | flatten | map('to_json', sort_keys=True) | list }}
+    wazuh_firewalld_others_owned_keys: >-
+      {{ wazuh_firewalld_other_raw.results | default([]) | map(attribute='content') | map('b64decode') | map('from_json')
+         | map(attribute='owned') | flatten | map('to_json', sort_keys=True) | list }}
+
+- name: Query which desired items already exist
+  ansible.builtin.command:
+    argv: "{{ wazuh_fwcmd + ['--zone', item.zone, '--query-' ~ item.kind, item.value] }}"
+  loop: "{{ wazuh_firewalld_desired }}"
+  loop_control:
+    label: "{{ item.kind }} {{ item.value }}"
+  register: wazuh_firewalld_query
+  changed_when: false
+  failed_when: wazuh_firewalld_query.rc not in [0, 1]
+  check_mode: false
+
+- name: Add missing items
+  ansible.builtin.command:
+    argv: "{{ wazuh_fwcmd + ['--zone', item.item.zone, '--add-' ~ item.item.kind, item.item.value] }}"
+  loop: "{{ wazuh_firewalld_query.results | selectattr('rc', 'equalto', 1) | list }}"
+  loop_control:
+    label: "{{ item.item.kind }} {{ item.item.value }}"
+  register: wazuh_firewalld_added
+  changed_when: true
+
+- name: Load the additions before removing anything
+  ansible.builtin.command:
+    argv: [firewall-cmd, --reload]
+  changed_when: true
+  when:
+    - wazuh_firewalld_active.stdout | trim == 'active'
+    - wazuh_firewalld_added is changed
+
+- name: Work out what this service owns now and what it must withdraw
+  ansible.builtin.set_fact:
+    wazuh_firewalld_owned: >-
+      {{ wazuh_firewalld_desired | map('to_json', sort_keys=True)
+         | select('in', (wazuh_firewalld_prev_owned
+                         + (wazuh_firewalld_added.results | default([]) | map(attribute='item.item') | list))
+                        | map('to_json', sort_keys=True) | list
+                        + wazuh_firewalld_others_owned_keys)
+         | map('from_json') | list }}
+    wazuh_firewalld_obsolete: >-
+      {{ wazuh_firewalld_prev_owned
+         | map('to_json', sort_keys=True) | reject('in', wazuh_firewalld_desired_keys) | reject('in', wazuh_firewalld_protected_keys)
+         | map('from_json') | list }}
+
+- name: Withdraw items this service added and no longer wants
+  ansible.builtin.command:
+    argv: >-
+      {{ wazuh_fwcmd + ['--zone', item.zone,
+         ('--remove-service-from-zone' if (item.kind == 'service' and wazuh_fwcmd[0] == 'firewall-offline-cmd')
+          else '--remove-' ~ item.kind), item.value] }}
+  loop: "{{ wazuh_firewalld_obsolete }}"
+  loop_control:
+    label: "{{ item.kind }} {{ item.value }}"
+  register: wazuh_firewalld_removed
+  changed_when: "'NOT_ENABLED' not in (wazuh_firewalld_removed.stderr | default(''))"
+  notify: Reload firewalld
+
+- name: Close the zone's open ssh service when SSH is restricted
+  ansible.builtin.command:
+    argv: >-
+      {{ wazuh_fwcmd + ['--zone', wazuh_firewalld_zone_effective,
+         ('--remove-service-from-zone' if wazuh_fwcmd[0] == 'firewall-offline-cmd' else '--remove-service'), 'ssh'] }}
+  register: wazuh_firewalld_ssh_closed
+  changed_when: "'NOT_ENABLED' not in (wazuh_firewalld_ssh_closed.stderr | default(''))"
+  notify: Reload firewalld
+  when: "'any' not in wazuh_firewall_ssh_from"
+
+- name: Create the firewalld state directory
+  ansible.builtin.file:
+    path: /etc/container-ingress/firewalld
+    state: directory
+    mode: "0755"
+
+- name: Record what this service wants and owns
+  ansible.builtin.copy:
+    dest: "/etc/container-ingress/firewalld/{{ wazuh_name }}.json"
+    mode: "0644"
+    content: "{{ {'desired': wazuh_firewalld_desired, 'owned': wazuh_firewalld_owned} | to_nice_json }}\n"
+
+- name: Start and enable firewalld
+  ansible.builtin.systemd:
+    name: firewalld
+    state: started
+    enabled: true

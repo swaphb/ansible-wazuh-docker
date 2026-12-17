@@ -1,0 +1,11 @@
+---
+# Copy this file to inventory/hosts.yml and fill in your target host details.
+# First-time provisioning uses root: make bootstrap
+# Subsequent runs connect as the wazuh user: make deploy
+all:
+  children:
+    wazuh:
+      hosts:
+        wazuh-01:
+          ansible_host: 192.0.2.10
+          ansible_port: 22

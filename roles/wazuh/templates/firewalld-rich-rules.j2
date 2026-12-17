@@ -1,0 +1,26 @@
+{%- set r = wazuh_rule -%}
+{%- set actions = {'allow': 'accept', 'deny': 'drop', 'reject': 'reject',
+                   'limit': 'accept limit value="' ~ (r.limit | default('6/m')) ~ '"'} -%}
+{%- set action = actions[r.rule | default('allow')] -%}
+{%- set src = r.from_ip | default('any') | string -%}
+{%- set dst = r.to_ip | default('any') | string -%}
+{%- set addrs = [src, dst] | reject('equalto', 'any') | list -%}
+{%- set family = (('ipv6' if (addrs | select('search', ':') | list) else 'ipv4') if addrs else '') -%}
+{%- set port = (r.port | default('') | string) | replace(':', '-') -%}
+{%- set proto = r.proto | default('tcp' if port else 'any') -%}
+{%- set protos = (['tcp', 'udp'] if (proto == 'any' and port) else ([] if proto == 'any' else [proto])) -%}
+{%- set head = 'rule'
+     ~ ((' family="' ~ family ~ '"') if family else '')
+     ~ ((' source address="' ~ src ~ '"') if src != 'any' else '')
+     ~ ((' destination address="' ~ dst ~ '"') if dst != 'any' else '') -%}
+{%- set zone = r.zone | default(wazuh_firewalld_zone_effective) -%}
+{%- set out = [] -%}
+{%- for p in protos -%}
+{%- set _ = out.append({'zone': zone, 'kind': 'rich-rule', 'value': head
+     ~ ((' port port="' ~ port ~ '" protocol="' ~ p ~ '"') if port else (' protocol value="' ~ p ~ '"'))
+     ~ ' ' ~ action}) -%}
+{%- endfor -%}
+{%- if not protos -%}
+{%- set _ = out.append({'zone': zone, 'kind': 'rich-rule', 'value': head ~ ' ' ~ action}) -%}
+{%- endif -%}
+{{ out | to_json }}

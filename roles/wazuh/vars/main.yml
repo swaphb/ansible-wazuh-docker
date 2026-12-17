@@ -1,0 +1,4 @@
+---
+# Go-template format strings wrapped in !unsafe so Jinja2 does not evaluate them.
+wazuh_ps_format: !unsafe '{{.Names}}	{{.Ports}}'
+wazuh_inspect_ip_format: !unsafe '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'

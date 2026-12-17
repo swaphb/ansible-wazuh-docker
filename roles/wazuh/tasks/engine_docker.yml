@@ -1,0 +1,81 @@
+---
+- name: Install Docker and Compose plugin on Debian/Ubuntu
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose-v2
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_os_family == 'Debian'
+
+- name: Install Docker CE on RHEL-family hosts
+  when: ansible_os_family == 'RedHat'
+  block:
+    - name: List existing Podman containers
+      ansible.builtin.command:
+        argv: [podman, ps, -a, -q]
+      register: wazuh_podman_existing
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: wazuh_docker_replace_podman | bool
+
+    - name: Refuse to remove Podman while it has containers
+      ansible.builtin.assert:
+        that: wazuh_podman_existing.stdout_lines | default([]) | length == 0 or wazuh_docker_replace_podman_force | bool
+        fail_msg: >-
+          Podman still has {{ wazuh_podman_existing.stdout_lines | length }} container(s). Migrate or remove
+          them, or set wazuh_docker_replace_podman_force: true to remove Podman anyway (their data under
+          /var/lib/containers stays on disk).
+      when: wazuh_docker_replace_podman | bool
+
+    - name: Remove Podman and packages that conflict with docker-ce
+      ansible.builtin.package:
+        name:
+          - podman
+          - podman-docker
+          - buildah
+          - runc
+          - docker
+          - docker-client
+          - docker-client-latest
+          - docker-common
+          - docker-latest
+          - docker-latest-logrotate
+          - docker-logrotate
+          - docker-engine
+        state: absent
+      when: wazuh_docker_replace_podman | bool
+
+    - name: Add the Docker CE repository
+      ansible.builtin.get_url:
+        url: "https://download.docker.com/linux/{{ wazuh_docker_repo_distro }}/docker-ce.repo"
+        dest: /etc/yum.repos.d/docker-ce.repo
+        mode: "0644"
+      vars:
+        wazuh_docker_repo_distro: >-
+          {{ 'fedora' if ansible_distribution == 'Fedora'
+             else ('centos' if ansible_distribution == 'CentOS' else 'rhel') }}
+
+    - name: Install Docker CE
+      ansible.builtin.package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+- name: Start and enable Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Add the service user to the docker group
+  ansible.builtin.user:
+    name: "{{ wazuh_user }}"
+    groups: docker
+    append: true

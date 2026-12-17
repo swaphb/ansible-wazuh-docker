@@ -1,0 +1,71 @@
+---
+- name: Install UFW
+  ansible.builtin.package:
+    name: ufw
+    state: present
+
+- name: Check current UFW status and defaults
+  ansible.builtin.command:
+    argv: [ufw, status, verbose]
+  register: wazuh_ufw_status
+  changed_when: false
+  check_mode: false
+
+- name: Set UFW default policies
+  ansible.builtin.command:
+    argv: [ufw, default, "{{ item.policy }}", "{{ item.direction }}"]
+  loop:
+    - { policy: deny, direction: incoming }
+    - { policy: allow, direction: outgoing }
+    - { policy: deny, direction: routed }
+  when: (item.policy ~ ' (' ~ item.direction ~ ')') not in (wazuh_ufw_status.stdout | default(''))
+  changed_when: true
+
+- name: Allow SSH before enabling UFW
+  ansible.builtin.command:
+    argv:
+      - ufw
+      - allow
+      - in
+      - proto
+      - tcp
+      - from
+      - "{{ item }}"
+      - to
+      - any
+      - port
+      - "{{ wazuh_ssh_port | string }}"
+      - comment
+      - SSH
+  loop: "{{ wazuh_firewall_ssh_from }}"
+  register: wazuh_ufw_ssh_res
+  changed_when: >-
+    'Rule added' in (wazuh_ufw_ssh_res.stdout | default(''))
+    or 'Rule updated' in (wazuh_ufw_ssh_res.stdout | default(''))
+
+- name: Apply dynamic user-supplied UFW rules
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['ufw', item.rule | default('allow'), item.direction | default('in')]
+        + (['on', item.interface] if (item.interface is defined and item.interface | length > 0) else [])
+        + (
+            ['proto', item.proto | default('tcp' if (item.port is defined and (item.port | string | length > 0)) else 'any')]
+            if (item.proto | default('tcp' if (item.port is defined and (item.port | string | length > 0)) else 'any')) != 'any'
+            else []
+          )
+        + ['from', item.from_ip | default('any'), 'to', item.to_ip | default('any')]
+        + (['port', item.port | string] if (item.port is defined and (item.port | string | length > 0)) else [])
+        + (['comment', item.comment] if (item.comment is defined and item.comment | length > 0) else [])
+      }}
+  loop: "{{ wazuh_firewall_rules }}"
+  register: wazuh_ufw_dynamic_res
+  changed_when: >-
+    'Rule added' in (wazuh_ufw_dynamic_res.stdout | default(''))
+    or 'Rule updated' in (wazuh_ufw_dynamic_res.stdout | default(''))
+
+- name: Enable UFW
+  ansible.builtin.command:
+    argv: [ufw, --force, enable]
+  when: "'Status: active' not in (wazuh_ufw_status.stdout | default(''))"
+  changed_when: true

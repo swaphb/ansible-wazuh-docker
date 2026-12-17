@@ -1,0 +1,7 @@
+---
+- name: Deploy Wazuh v5.0.0 Docker stack
+  hosts: wazuh
+  serial: 1
+  become: true
+  roles:
+    - role: wazuh

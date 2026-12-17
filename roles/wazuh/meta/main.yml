@@ -1,0 +1,25 @@
+---
+galaxy_info:
+  role_name: wazuh
+  author: ansible-wazuh-docker
+  description: Deploy single-node Wazuh v5.0.0 in Docker or Podman with Traefik, Newt, Tailscale, Arcane Agent, and OIDC support
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: EL
+      versions:
+        - "9"
+        - "10"
+    - name: Fedora
+      versions:
+        - all
+
+dependencies: []

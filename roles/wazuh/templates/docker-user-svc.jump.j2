@@ -1,0 +1,3 @@
+{% for p in wazuh_ingress_ports if p.external and ':' not in p.bind %}
+-A DOCKER-USER -p {{ p.proto }} -m conntrack --ctstate DNAT --ctorigdstport {{ p.port }}{% if p.bind != '0.0.0.0' %} --ctorigdst {{ p.bind }}{% endif %} -m comment --comment docker-user-registry:{{ wazuh_name }} -j {{ wazuh_fw_chain }}-{{ p.id }}
+{% endfor %}

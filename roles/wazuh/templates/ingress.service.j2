@@ -1,0 +1,15 @@
+[Unit]
+Description=Published-port ingress policy for {{ wazuh_name }}
+After=nftables.service firewalld.service
+Before=docker.service podman-restart.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Load the policy, then record the hash of what was loaded. The hash is taken
+# before the load, so a file changed during the load never matches it.
+ExecStart=/bin/sh -c 'h=$$(sha256sum < /etc/nftables.d/{{ wazuh_name }}-ingress.nft) && /usr/sbin/nft -f /etc/nftables.d/{{ wazuh_name }}-ingress.nft && echo "$$h" > /run/{{ wazuh_name }}-ingress.loaded'
+ExecReload=/bin/sh -c 'h=$$(sha256sum < /etc/nftables.d/{{ wazuh_name }}-ingress.nft) && /usr/sbin/nft -f /etc/nftables.d/{{ wazuh_name }}-ingress.nft && echo "$$h" > /run/{{ wazuh_name }}-ingress.loaded'
+
+[Install]
+WantedBy=multi-user.target

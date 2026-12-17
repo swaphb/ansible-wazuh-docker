@@ -1,0 +1,117 @@
+---
+- name: Configure EPEL and Fail2ban on RHEL-family hosts
+  when:
+    - wazuh_fail2ban_enabled | bool
+    - ansible_os_family == 'RedHat'
+  block:
+    - name: Enable CRB on Rocky, Alma, and CentOS Stream
+      ansible.builtin.command:
+        argv: [dnf, config-manager, --set-enabled, crb]
+      changed_when: false
+      when: ansible_distribution in ['Rocky', 'AlmaLinux', 'CentOS']
+
+    - name: Enable CodeReady Builder on RHEL
+      ansible.builtin.command:
+        argv:
+          - subscription-manager
+          - repos
+          - --enable
+          - "codeready-builder-for-rhel-{{ ansible_distribution_major_version }}-{{ ansible_architecture }}-rpms"
+      changed_when: false
+      when: ansible_distribution == 'RedHat'
+
+    - name: Install EPEL from the distribution repositories
+      ansible.builtin.package:
+        name: epel-release
+        state: present
+      when: ansible_distribution in ['Rocky', 'AlmaLinux', 'CentOS']
+
+    - name: Trust the EPEL signing key on RHEL
+      ansible.builtin.rpm_key:
+        key: "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-{{ ansible_distribution_major_version }}"
+      when: ansible_distribution == 'RedHat'
+
+    - name: Install EPEL on RHEL
+      ansible.builtin.dnf:
+        name: "https://dl.fedoraproject.org/pub/epel/epel-release-latest-{{ ansible_distribution_major_version }}.noarch.rpm"
+        state: present
+      when: ansible_distribution == 'RedHat'
+
+- name: Install and configure Fail2ban
+  when: wazuh_fail2ban_enabled | bool
+  block:
+    - name: Install Fail2ban and systemd journal bindings
+      ansible.builtin.package:
+        name:
+          - fail2ban
+          - python3-systemd
+        state: present
+
+    - name: Render Fail2ban SSH jail configuration
+      ansible.builtin.template:
+        src: fail2ban-sshd.local.j2
+        dest: "/etc/fail2ban/jail.d/{{ wazuh_name }}-sshd.local"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart fail2ban
+
+    - name: Start and enable Fail2ban
+      ansible.builtin.systemd:
+        name: fail2ban
+        state: started
+        enabled: true
+
+- name: Configure automatic security updates on Debian/Ubuntu
+  when:
+    - wazuh_unattended_upgrades_enabled | bool
+    - ansible_os_family == 'Debian'
+  block:
+    - name: Install unattended-upgrades and apt-listchanges
+      ansible.builtin.apt:
+        name:
+          - unattended-upgrades
+          - apt-listchanges
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Configure periodic APT updates
+      ansible.builtin.template:
+        src: 20auto-upgrades.j2
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Configure unattended-upgrades policy
+      ansible.builtin.template:
+        src: 52unattended-upgrades-wazuh.j2
+        dest: "/etc/apt/apt.conf.d/52unattended-upgrades-{{ wazuh_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Configure automatic security updates on RHEL-family hosts
+  when:
+    - wazuh_unattended_upgrades_enabled | bool
+    - ansible_os_family == 'RedHat'
+  block:
+    - name: Install dnf automatic security updater
+      ansible.builtin.package:
+        name: "{{ 'dnf5-plugin-automatic' if ansible_pkg_mgr == 'dnf5' else 'dnf-automatic' }}"
+        state: present
+
+    - name: Render dnf automatic configuration
+      ansible.builtin.template:
+        src: dnf-automatic.conf.j2
+        dest: /etc/dnf/automatic.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Start and enable dnf automatic timer
+      ansible.builtin.systemd:
+        name: "{{ 'dnf5-automatic.timer' if ansible_pkg_mgr == 'dnf5' else 'dnf-automatic.timer' }}"
+        state: started
+        enabled: true

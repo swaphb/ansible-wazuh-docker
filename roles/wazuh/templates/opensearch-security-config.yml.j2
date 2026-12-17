@@ -1,0 +1,36 @@
+{% set _oidc_connect_url = wazuh_oidc_effective_connect_url | default(wazuh_oidc_connect_url if (wazuh_oidc_connect_url | default('') | length > 0) else ((wazuh_pocketid_url | default('')).rstrip('/') ~ '/.well-known/openid-configuration')) %}
+_meta:
+  type: "config"
+  config_version: 2
+
+config:
+  dynamic:
+    http:
+      anonymous_auth_enabled: false
+    authc:
+      basic_internal_auth_domain:
+        description: "Authenticate via HTTP Basic against internal users database"
+        http_enabled: true
+        transport_enabled: true
+        order: 0
+        http_authenticator:
+          type: basic
+          challenge: false
+        authentication_backend:
+          type: intern
+      openid_auth_domain:
+        description: "Authenticate via OpenID Connect"
+        http_enabled: true
+        transport_enabled: true
+        order: 1
+        http_authenticator:
+          type: openid
+          challenge: false
+          config:
+            subject_key: {{ wazuh_oidc_subject_key | default('preferred_username') | to_json }}
+            roles_key: {{ wazuh_oidc_roles_key | default('groups') | to_json }}
+            openid_connect_url: {{ _oidc_connect_url | to_json }}
+            enable_ssl: true
+            verify_hostnames: true
+        authentication_backend:
+          type: noop

@@ -1,0 +1,61 @@
+---
+- name: Install SELinux management tools
+  ansible.builtin.package:
+    name:
+      - policycoreutils-python-utils
+      - container-selinux
+    state: present
+
+- name: Ensure the service base directory exists before labeling
+  ansible.builtin.file:
+    path: "{{ wazuh_base_dir }}"
+    state: directory
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0750"
+
+- name: Read local file-context rules
+  ansible.builtin.command:
+    argv: [semanage, fcontext, -l, -C]
+  register: wazuh_selinux_fcontext
+  changed_when: false
+  check_mode: false
+
+- name: Label the service directory for containers
+  ansible.builtin.command:
+    argv: [semanage, fcontext, -a, -t, container_file_t, "{{ wazuh_base_dir }}(/.*)?"]
+  when: (wazuh_base_dir ~ '(/.*)?') not in wazuh_selinux_fcontext.stdout
+
+- name: Apply the labels
+  ansible.builtin.command:
+    argv: [restorecon, -R, -v, "{{ wazuh_base_dir }}"]
+  register: wazuh_restorecon
+  changed_when: wazuh_restorecon.stdout | length > 0
+
+- name: Read the container_manage_cgroup boolean
+  ansible.builtin.command:
+    argv: [getsebool, container_manage_cgroup]
+  register: wazuh_sebool_cgroup
+  changed_when: false
+  check_mode: false
+  when: wazuh_lxc_mode | bool
+
+- name: Allow containers to manage cgroups when the cgroup tree is mounted
+  ansible.builtin.command:
+    argv: [setsebool, -P, container_manage_cgroup, "on"]
+  when: wazuh_lxc_mode | bool and '--> on' not in wazuh_sebool_cgroup.stdout
+
+- name: Read SSH port labels
+  ansible.builtin.command:
+    argv: [semanage, port, -l]
+  register: wazuh_selinux_ports
+  changed_when: false
+  check_mode: false
+  when: wazuh_ssh_port | int != 22
+
+- name: Label a custom SSH port
+  ansible.builtin.command:
+    argv: [semanage, port, -a, -t, ssh_port_t, -p, tcp, "{{ wazuh_ssh_port }}"]
+  when:
+    - wazuh_ssh_port | int != 22
+    - wazuh_selinux_ports.stdout_lines | select('match', '^ssh_port_t\s+tcp\s+.*\b' ~ wazuh_ssh_port ~ '\b') | list | length == 0

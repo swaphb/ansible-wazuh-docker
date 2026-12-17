@@ -1,0 +1,15 @@
+# Managed by ansible-{{ wazuh_name }}
+[commands]
+upgrade_type = security
+download_updates = yes
+apply_updates = yes
+random_sleep = 300
+{% if ansible_pkg_mgr == 'dnf5' %}
+reboot = never
+{% endif %}
+
+[emitters]
+emit_via = stdio
+
+[base]
+debuglevel = 1

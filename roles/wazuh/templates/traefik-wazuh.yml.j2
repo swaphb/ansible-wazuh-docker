@@ -1,0 +1,86 @@
+{% if wazuh_traefik_tls_mode == 'dns01' %}
+http:
+  routers:
+    wazuh-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`{{ wazuh_traefik_domain }}`)"
+      service: wazuh-dashboard
+      tls:
+        certResolver: letsencrypt
+
+  services:
+    wazuh-dashboard:
+      loadBalancer:
+        serversTransport: wazuh-dashboard-tls
+        servers:
+          - url: "https://wazuh.dashboard:443"
+
+  serversTransports:
+    wazuh-dashboard-tls:
+      insecureSkipVerify: true
+
+{% endif %}
+tcp:
+  routers:
+{% if wazuh_traefik_tls_mode == 'passthrough' %}
+    wazuh-dashboard:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`*`)"
+      service: wazuh-dashboard
+      tls:
+        passthrough: true
+{% endif %}
+    wazuh-agent-1517:
+      entryPoints:
+        - wazuh-1517
+      rule: "HostSNI(`*`)"
+      service: wazuh-manager-1517
+      tls:
+        passthrough: true
+    wazuh-agent-1514:
+      entryPoints:
+        - wazuh-1514
+      rule: "HostSNI(`*`)"
+      service: wazuh-manager-1514
+    wazuh-agent-1515:
+      entryPoints:
+        - wazuh-1515
+      rule: "HostSNI(`*`)"
+      service: wazuh-manager-1515
+{% if wazuh_traefik_expose_api | default(false) %}
+    wazuh-api-55000:
+      entryPoints:
+        - wazuh-55000
+      rule: "HostSNI(`*`)"
+      service: wazuh-manager-55000
+      tls:
+        passthrough: true
+{% endif %}
+
+  services:
+{% if wazuh_traefik_tls_mode == 'passthrough' %}
+    wazuh-dashboard:
+      loadBalancer:
+        servers:
+          - address: "wazuh.dashboard:443"
+{% endif %}
+    wazuh-manager-1517:
+      loadBalancer:
+        servers:
+          - address: "wazuh.manager:1517"
+    wazuh-manager-1514:
+      loadBalancer:
+        servers:
+          - address: "wazuh.manager:1514"
+    wazuh-manager-1515:
+      loadBalancer:
+        servers:
+          - address: "wazuh.manager:1515"
+{% if wazuh_traefik_expose_api | default(false) %}
+    wazuh-manager-55000:
+      loadBalancer:
+        servers:
+          - address: "wazuh.manager:55000"
+{% endif %}

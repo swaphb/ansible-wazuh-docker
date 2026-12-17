@@ -1,0 +1,147 @@
+---
+# Core service identity and host settings
+wazuh_name: wazuh
+wazuh_user: wazuh
+wazuh_base_dir: /opt/wazuh
+wazuh_lxc_mode: true
+wazuh_ssh_port: 22
+wazuh_user_passwordless_sudo: true
+wazuh_user_extra_ssh_keys: []
+
+# Pinned container image and binary versions (updated via automation/service-pins.json)
+wazuh_version: "5.0.0"
+wazuh_indexer_heap_size: "2g"
+wazuh_traefik_version: "v3.8.3"
+wazuh_tailscale_version: "v1.106.7"
+wazuh_newt_version: "1.22.2"
+wazuh_pangolin_cli_version: "0.24.3"
+wazuh_arcane_agent_version: "v3.3.1"
+wazuh_compose_version: "v5.8.1"
+wazuh_compose_sha256:
+  x86_64: "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359"
+  aarch64: "e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
+
+# Container engine and OS defaults
+wazuh_container_engine: "{{ 'podman' if ansible_os_family == 'RedHat' else 'docker' }}"
+wazuh_podman_rootless: false
+wazuh_install_engine: "{{ wazuh_install_docker | default(true) }}"
+wazuh_docker_replace_podman: true
+wazuh_docker_replace_podman_force: false
+wazuh_restart_policy: "{{ 'always' if wazuh_container_engine == 'podman' else 'unless-stopped' }}"
+wazuh_selinux_manage: true
+wazuh_subid_start: 100000
+wazuh_fail2ban_enabled: true
+wazuh_unattended_upgrades_enabled: true
+
+# Feature toggles (all independently toggleable)
+wazuh_traefik_enabled: true
+wazuh_newt_enabled: true
+wazuh_tailscale_enabled: false
+wazuh_arcane_agent_enabled: false
+wazuh_oidc_enabled: false
+wazuh_pocketid_bootstrap_enabled: false
+
+# Traefik local LAN ingress
+wazuh_traefik_domain: "wazuh.lan.example.com"
+wazuh_traefik_tls_mode: "dns01"
+wazuh_traefik_acme_email: ""
+wazuh_traefik_dns_provider: "cloudflare"
+wazuh_traefik_dns_env: {}
+wazuh_traefik_enable_http_redirect: false
+wazuh_traefik_expose_api: false
+
+# Wazuh certificates and credentials (empty strings auto-generate and persist in secrets/)
+wazuh_agent_sans: []
+wazuh_api_sans: []
+wazuh_indexer_admin_password: ""
+wazuh_indexer_kibanaserver_password: ""
+wazuh_indexer_manager_password: ""
+wazuh_manager_api_password: ""
+wazuh_manager_wui_password: ""
+
+# Pangolin Newt remote ingress
+wazuh_newt_endpoint: ""
+wazuh_newt_id: ""
+wazuh_newt_secret: ""
+
+# Tailscale Docker sidecar
+wazuh_tailscale_hostname: "wazuh"
+wazuh_tailscale_authkey: ""
+wazuh_tailscale_userspace: false
+wazuh_tailscale_expose_agents: true
+wazuh_tailscale_extra_args: ""
+
+# Arcane Agent + Pangolin machine client
+wazuh_arcane_agent_token: ""
+wazuh_arcane_agent_transport: "auto"
+wazuh_arcane_manager_url: ""
+wazuh_pangolin_client_endpoint: ""
+wazuh_pangolin_client_id: ""
+wazuh_pangolin_client_secret: ""
+
+# OIDC and Pocket ID authentication bootstrap
+wazuh_oidc_connect_url: ""
+wazuh_oidc_base_redirect_url: "https://{{ wazuh_traefik_domain }}"
+wazuh_oidc_client_id: ""
+wazuh_oidc_client_secret: ""
+wazuh_oidc_allow_basic_auth: true
+wazuh_oidc_subject_key: "preferred_username"
+wazuh_oidc_roles_key: "groups"
+wazuh_oidc_scopes: "openid profile email groups"
+wazuh_oidc_admin_groups:
+  - "wazuh-admins"
+wazuh_oidc_readonly_groups: []
+wazuh_pocketid_url: ""
+wazuh_pocketid_api_key: ""
+wazuh_pocketid_client_name: "Wazuh"
+wazuh_pocketid_allowed_user_groups: []
+
+# Host firewall and published-port ingress
+wazuh_firewall_backend: "{{ 'firewalld' if ansible_os_family == 'RedHat' else 'ufw' }}"
+wazuh_firewall_enabled: "{{ wazuh_ufw_enabled | default(true) }}"
+wazuh_firewall_rules: "{{ wazuh_ufw_rules | default([]) }}"
+wazuh_firewall_ssh_from: "{{ wazuh_ufw_ssh_from | default(['any']) }}"
+wazuh_firewall_service_from: "{{ wazuh_ufw_service_from | default([]) }}"
+wazuh_firewall_allow_svc_port: "{{ wazuh_ufw_allow_svc_port | default(false) }}"
+wazuh_firewalld_zone: ""
+
+wazuh_ingress_backend: >-
+  {{ 'host-input' if (wazuh_container_engine == 'podman' and wazuh_podman_rootless)
+     else ('nftables' if ansible_os_family == 'RedHat' else 'docker-user') }}
+wazuh_ingress_backend_migrate: false
+wazuh_docker_user_takeover: false
+wazuh_published_port_audit: warn
+wazuh_fw_chain: "SVC-WAZUH"
+wazuh_nft_table: "wazuh_ingress"
+
+wazuh_publish_port: true
+wazuh_bind_address: "127.0.0.1"
+wazuh_effective_bind: "{{ (wazuh_bind_address | default('127.0.0.1')) if wazuh_firewall_allow_svc_port else '127.0.0.1' }}"
+
+# Published host ports when Traefik or direct mode is active.
+# allow_from: [] denies all external sources; loopback binds stay local.
+wazuh_published_ports:
+  - name: dashboard
+    port: 443
+    internal_port: 443
+    proto: tcp
+    bind: "{{ wazuh_effective_bind }}"
+    allow_from: "{{ wazuh_firewall_service_from if wazuh_firewall_allow_svc_port else [] }}"
+  - name: agent_v5
+    port: 1517
+    internal_port: 1517
+    proto: tcp
+    bind: "{{ wazuh_effective_bind }}"
+    allow_from: "{{ wazuh_firewall_service_from if wazuh_firewall_allow_svc_port else [] }}"
+  - name: agent_v4
+    port: 1514
+    internal_port: 1514
+    proto: tcp
+    bind: "{{ wazuh_effective_bind }}"
+    allow_from: "{{ wazuh_firewall_service_from if wazuh_firewall_allow_svc_port else [] }}"
+  - name: agent_v4_enroll
+    port: 1515
+    internal_port: 1515
+    proto: tcp
+    bind: "{{ wazuh_effective_bind }}"
+    allow_from: "{{ wazuh_firewall_service_from if wazuh_firewall_allow_svc_port else [] }}"

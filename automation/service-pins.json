@@ -1,0 +1,85 @@
+{
+  "services": [
+    {
+      "name": "wazuh",
+      "repo": "wazuh/wazuh-docker",
+      "current_tag": "v5.0.0",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_version",
+      "strip_v": true,
+      "images": [
+        "docker.io/wazuh/wazuh-indexer:{version}",
+        "docker.io/wazuh/wazuh-manager:{version}",
+        "docker.io/wazuh/wazuh-dashboard:{version}"
+      ]
+    },
+    {
+      "name": "traefik",
+      "repo": "traefik/traefik",
+      "current_tag": "v3.8.3",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_traefik_version",
+      "strip_v": false,
+      "images": [
+        "docker.io/library/traefik:{version}"
+      ]
+    },
+    {
+      "name": "tailscale",
+      "repo": "tailscale/tailscale",
+      "current_tag": "v1.106.7",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_tailscale_version",
+      "strip_v": false,
+      "images": [
+        "docker.io/tailscale/tailscale:{version}"
+      ]
+    },
+    {
+      "name": "newt",
+      "repo": "fosrl/newt",
+      "current_tag": "1.22.2",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_newt_version",
+      "strip_v": true,
+      "images": [
+        "docker.io/fosrl/newt:{version}"
+      ]
+    },
+    {
+      "name": "pangolin-cli",
+      "repo": "fosrl/cli",
+      "current_tag": "0.24.3",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_pangolin_cli_version",
+      "strip_v": true,
+      "images": [
+        "docker.io/fosrl/pangolin-cli:{version}"
+      ]
+    },
+    {
+      "name": "arcane-agent",
+      "repo": "getarcaneapp/arcane",
+      "current_tag": "v3.3.1",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_arcane_agent_version",
+      "strip_v": false,
+      "images": [
+        "ghcr.io/getarcaneapp/agent:{version}"
+      ]
+    },
+    {
+      "name": "docker-compose",
+      "repo": "docker/compose",
+      "current_tag": "v5.8.1",
+      "defaults_file": "roles/wazuh/defaults/main.yml",
+      "defaults_var": "wazuh_compose_version",
+      "strip_v": false,
+      "sha256_map_var": "wazuh_compose_sha256",
+      "sha256_assets": {
+        "x86_64": "docker-compose-linux-x86_64.sha256",
+        "aarch64": "docker-compose-linux-aarch64.sha256"
+      }
+    }
+  ]
+}

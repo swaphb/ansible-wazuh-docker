@@ -1,0 +1,568 @@
+---
+- name: Read current vm.max_map_count value
+  ansible.builtin.slurp:
+    src: /proc/sys/vm/max_map_count
+  register: wazuh_max_map_count_raw
+
+- name: Assert vm.max_map_count is at least 262144 in Proxmox LXC mode
+  ansible.builtin.assert:
+    that:
+      - (wazuh_max_map_count_raw.content | b64decode | trim | int) >= 262144
+    fail_msg: >-
+      vm.max_map_count is {{ wazuh_max_map_count_raw.content | b64decode | trim }},
+      but Wazuh Indexer requires at least 262144. In Proxmox LXC mode, configure
+      this on the Proxmox VE host:
+      echo 'vm.max_map_count = 262144' > /etc/sysctl.d/99-wazuh.conf && sysctl --system
+  when: wazuh_lxc_mode | bool
+
+- name: Configure vm.max_map_count sysctl in VM mode
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-wazuh.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Required by Wazuh Indexer (OpenSearch)
+      vm.max_map_count = 262144
+  when: not (wazuh_lxc_mode | bool)
+  notify: Apply sysctl
+
+- name: Check /dev/net/tun availability when required by tunnels
+  ansible.builtin.stat:
+    path: /dev/net/tun
+  register: wazuh_tun_device
+  when: >-
+    (wazuh_arcane_agent_enabled | default(false) | bool)
+    or ((wazuh_tailscale_enabled | default(false) | bool)
+        and not (wazuh_tailscale_userspace | default(false) | bool))
+
+- name: Assert /dev/net/tun exists when required
+  ansible.builtin.assert:
+    that:
+      - wazuh_tun_device.stat.exists
+    fail_msg: >-
+      /dev/net/tun is required for Pangolin CLI or kernel-mode Tailscale, but is missing.
+      On Proxmox LXC, enable TUN passthrough on the host:
+      pct set <CTID> --dev0 /dev/net/tun
+  when: >-
+    (wazuh_arcane_agent_enabled | default(false) | bool)
+    or ((wazuh_tailscale_enabled | default(false) | bool)
+        and not (wazuh_tailscale_userspace | default(false) | bool))
+
+- name: Ensure openssl and curl are installed
+  ansible.builtin.package:
+    name:
+      - openssl
+      - curl
+    state: present
+
+- name: Set Wazuh certificate and config ownership facts
+  ansible.builtin.set_fact:
+    wazuh_cert_owner: "{{ '0' if not (wazuh_podman_rootless | default(false) | bool) else wazuh_engine_user }}"
+    wazuh_cert_group: "{{ '101' if not (wazuh_podman_rootless | default(false) | bool) else wazuh_engine_user }}"
+
+- name: Create Wazuh base, secret, and certificate directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ wazuh_base_dir }}"
+      owner: "{{ wazuh_engine_user }}"
+      group: "{{ wazuh_engine_user }}"
+      mode: "0755"
+    - path: "{{ wazuh_base_dir }}/secrets"
+      owner: "{{ wazuh_engine_user }}"
+      group: "{{ wazuh_engine_user }}"
+      mode: "0700"
+    - path: "{{ wazuh_base_dir }}/config"
+      owner: "{{ wazuh_engine_user }}"
+      group: "{{ wazuh_engine_user }}"
+      mode: "0755"
+    - path: "{{ wazuh_base_dir }}/config/certs"
+      owner: "{{ wazuh_cert_owner }}"
+      group: "{{ wazuh_cert_group }}"
+      mode: "0750"
+
+- name: Create Traefik configuration directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ wazuh_base_dir }}/config/traefik"
+      mode: "0755"
+    - path: "{{ wazuh_base_dir }}/config/traefik/dynamic"
+      mode: "0755"
+    - path: "{{ wazuh_base_dir }}/config/traefik/letsencrypt"
+      mode: "0700"
+  when: wazuh_traefik_enabled | bool
+
+- name: Ensure Traefik acme.json exists with restricted permissions
+  ansible.builtin.copy:
+    dest: "{{ wazuh_base_dir }}/config/traefik/letsencrypt/acme.json"
+    content: ""
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+    force: false
+  when:
+    - wazuh_traefik_enabled | bool
+    - wazuh_traefik_tls_mode == 'dns01'
+
+- name: Create Tailscale configuration directory
+  ansible.builtin.file:
+    path: "{{ wazuh_base_dir }}/config/tailscale"
+    state: directory
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0755"
+  when: wazuh_tailscale_enabled | bool
+
+- name: Idempotently generate and persist Wazuh v5.0.0 credential files
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os
+        import pathlib
+        import secrets
+        import string
+
+        secrets_dir = pathlib.Path(os.environ["WAZUH_SECRETS_DIR"])
+        symbols = ".-_*+?!"
+        alphabet = string.ascii_uppercase + string.ascii_lowercase + string.digits + symbols
+        rng = secrets.SystemRandom()
+
+        def gen_password(length=24):
+            chars = (
+                [secrets.choice(string.ascii_uppercase) for _ in range(3)]
+                + [secrets.choice(string.ascii_lowercase) for _ in range(3)]
+                + [secrets.choice(string.digits) for _ in range(3)]
+                + [secrets.choice(symbols) for _ in range(3)]
+                + [secrets.choice(alphabet) for _ in range(length - 12)]
+            )
+            rng.shuffle(chars)
+            return "".join(chars)
+
+        def parse_env(path):
+            data = {}
+            if path.exists():
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    if "=" in line and not line.lstrip().startswith("#"):
+                        k, v = line.split("=", 1)
+                        data[k.strip()] = v.strip()
+            return data
+
+        existing_indexer = parse_env(secrets_dir / "indexer.env")
+        existing_manager = parse_env(secrets_dir / "manager.env")
+        existing_dashboard = parse_env(secrets_dir / "dashboard.env")
+
+        admin_pw = (
+            os.environ.get("OVR_ADMIN_PW")
+            or existing_indexer.get("INDEXER_PASSWORD")
+            or gen_password()
+        )
+        kibana_pw = (
+            os.environ.get("OVR_KIBANA_PW")
+            or existing_indexer.get("KIBANASERVER_PASSWORD")
+            or existing_dashboard.get("DASHBOARD_PASSWORD")
+            or gen_password()
+        )
+        manager_pw = (
+            os.environ.get("OVR_MANAGER_PW")
+            or existing_indexer.get("MANAGER_PASSWORD")
+            or gen_password()
+        )
+        api_pw = (
+            os.environ.get("OVR_API_PW")
+            or existing_manager.get("WAZUH_API_PASSWORD")
+            or gen_password()
+        )
+        wui_pw = (
+            os.environ.get("OVR_WUI_PW")
+            or existing_manager.get("API_PASSWORD")
+            or existing_dashboard.get("API_PASSWORD")
+            or gen_password()
+        )
+
+        files = {
+            "indexer.env": (
+                f"INDEXER_USERNAME=admin\n"
+                f"INDEXER_PASSWORD={admin_pw}\n"
+                f"KIBANASERVER_PASSWORD={kibana_pw}\n"
+                f"MANAGER_PASSWORD={manager_pw}\n"
+            ),
+            "manager.env": (
+                f"INDEXER_USERNAME=admin\n"
+                f"INDEXER_PASSWORD={admin_pw}\n"
+                f"API_USERNAME=wazuh-wui\n"
+                f"API_PASSWORD={wui_pw}\n"
+                f"WAZUH_API_PASSWORD={api_pw}\n"
+            ),
+            "dashboard.env": (
+                f"INDEXER_USERNAME=admin\n"
+                f"INDEXER_PASSWORD={admin_pw}\n"
+                f"DASHBOARD_USERNAME=kibanaserver\n"
+                f"DASHBOARD_PASSWORD={kibana_pw}\n"
+                f"API_USERNAME=wazuh-wui\n"
+                f"API_PASSWORD={wui_pw}\n"
+            ),
+        }
+
+        changed = False
+        for name, content in files.items():
+            target = secrets_dir / name
+            if not target.exists() or target.read_text(encoding="utf-8") != content:
+                target.write_text(content, encoding="utf-8")
+                os.chmod(target, 0o600)
+                changed = True
+
+        print("CHANGED" if changed else "OK")
+  environment:
+    WAZUH_SECRETS_DIR: "{{ wazuh_base_dir }}/secrets"
+    OVR_ADMIN_PW: "{{ wazuh_indexer_admin_password | default('') }}"
+    OVR_KIBANA_PW: "{{ wazuh_indexer_kibanaserver_password | default('') }}"
+    OVR_MANAGER_PW: "{{ wazuh_indexer_manager_password | default('') }}"
+    OVR_API_PW: "{{ wazuh_manager_api_password | default('') }}"
+    OVR_WUI_PW: "{{ wazuh_manager_wui_password | default('') }}"
+  register: wazuh_creds_result
+  changed_when: "'CHANGED' in wazuh_creds_result.stdout"
+  no_log: true
+
+- name: Ensure Wazuh credential files have strict ownership and permissions
+  ansible.builtin.file:
+    path: "{{ wazuh_base_dir }}/secrets/{{ item }}"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+  loop:
+    - indexer.env
+    - manager.env
+    - dashboard.env
+  no_log: true
+
+- name: Idempotently generate OpenSSL PKI for Wazuh v5.0.0
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import ipaddress
+        import json
+        import os
+        import pathlib
+        import subprocess
+        import tempfile
+
+        certs_dir = pathlib.Path(os.environ["WAZUH_CERTS_DIR"])
+        agent_sans = json.loads(os.environ["WAZUH_AGENT_SANS_JSON"])
+        api_sans = json.loads(os.environ["WAZUH_API_SANS_JSON"])
+        changed = False
+
+        def run(cmd):
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def format_san_list(entries):
+            seen = []
+            formatted = []
+            for raw in entries:
+                item = str(raw).strip()
+                if not item or item in seen:
+                    continue
+                seen.append(item)
+                try:
+                    ipaddress.ip_address(item)
+                    formatted.append(f"IP:{item}")
+                except ValueError:
+                    formatted.append(f"DNS:{item}")
+            return ",".join(formatted)
+
+        ca_key = certs_dir / "root-ca-key.pem"
+        ca_cert = certs_dir / "root-ca.pem"
+
+        if not (ca_key.exists() and ca_cert.exists()):
+            run(["openssl", "genrsa", "-out", str(ca_key), "2048"])
+            run([
+                "openssl", "req", "-new", "-x509", "-sha256",
+                "-key", str(ca_key),
+                "-subj", "/C=US/L=California/O=Wazuh/OU=Wazuh/CN=wazuh-root-ca",
+                "-out", str(ca_cert),
+                "-days", "3650",
+            ])
+            changed = True
+
+        def ensure_leaf(name, cn, eku, sans=None, append_ca_chain=False):
+            nonlocal changed
+            key_path = certs_dir / f"{name}-key.pem"
+            cert_path = certs_dir / f"{name}.pem"
+            if key_path.exists() and cert_path.exists():
+                return
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp = pathlib.Path(tmpdir)
+                csr_path = tmp / f"{name}.csr"
+                ext_path = tmp / f"{name}.ext"
+                leaf_path = tmp / f"{name}.leaf.pem"
+                run(["openssl", "genrsa", "-out", str(key_path), "2048"])
+                run([
+                    "openssl", "req", "-new",
+                    "-key", str(key_path),
+                    "-subj", f"/C=US/L=California/O=Wazuh/OU=Wazuh/CN={cn}",
+                    "-out", str(csr_path),
+                ])
+                ext_lines = [
+                    "basicConstraints=critical,CA:FALSE",
+                    "keyUsage=critical,digitalSignature,keyEncipherment",
+                    f"extendedKeyUsage={eku}",
+                ]
+                if sans:
+                    ext_lines.append(f"subjectAltName={format_san_list(sans)}")
+                ext_path.write_text("\n".join(ext_lines) + "\n", encoding="utf-8")
+                run([
+                    "openssl", "x509", "-req", "-sha256",
+                    "-in", str(csr_path),
+                    "-CA", str(ca_cert),
+                    "-CAkey", str(ca_key),
+                    "-CAcreateserial",
+                    "-out", str(leaf_path),
+                    "-days", "3650",
+                    "-extfile", str(ext_path),
+                ])
+                if append_ca_chain:
+                    cert_path.write_text(
+                        leaf_path.read_text(encoding="utf-8") + ca_cert.read_text(encoding="utf-8"),
+                        encoding="utf-8",
+                    )
+                else:
+                    cert_path.write_text(leaf_path.read_text(encoding="utf-8"), encoding="utf-8")
+            changed = True
+
+        ensure_leaf("admin", "admin", "clientAuth")
+        ensure_leaf("wazuh.indexer", "wazuh.indexer", "serverAuth,clientAuth", ["wazuh.indexer"])
+        ensure_leaf(
+            "wazuh.manager-remoted",
+            "wazuh.manager",
+            "serverAuth",
+            ["wazuh.manager"] + agent_sans,
+            append_ca_chain=True,
+        )
+        ensure_leaf(
+            "wazuh.manager-apid",
+            "wazuh.manager",
+            "serverAuth",
+            ["wazuh.manager"] + api_sans,
+        )
+        ensure_leaf("wazuh.dashboard", "wazuh.dashboard", "serverAuth", ["wazuh.dashboard"])
+
+        print("CHANGED" if changed else "OK")
+  environment:
+    WAZUH_CERTS_DIR: "{{ wazuh_base_dir }}/config/certs"
+    WAZUH_AGENT_SANS_JSON: >-
+      {{ ((wazuh_agent_sans | default([]))
+          + ([wazuh_traefik_domain] if (wazuh_traefik_enabled | bool and (wazuh_traefik_domain | default('') | length > 0)) else []))
+         | to_json }}
+    WAZUH_API_SANS_JSON: "{{ (wazuh_api_sans | default([])) | to_json }}"
+  register: wazuh_pki_result
+  changed_when: "'CHANGED' in wazuh_pki_result.stdout"
+
+- name: Set Wazuh v5.0.0 safe ownership and mode on all certificate files
+  ansible.builtin.file:
+    path: "{{ wazuh_base_dir }}/config/certs/{{ item }}"
+    owner: "{{ wazuh_cert_owner }}"
+    group: "{{ wazuh_cert_group }}"
+    mode: "0640"
+  loop:
+    - root-ca.pem
+    - root-ca-key.pem
+    - admin.pem
+    - admin-key.pem
+    - wazuh.indexer.pem
+    - wazuh.indexer-key.pem
+    - wazuh.manager-remoted.pem
+    - wazuh.manager-remoted-key.pem
+    - wazuh.manager-apid.pem
+    - wazuh.manager-apid-key.pem
+    - wazuh.dashboard.pem
+    - wazuh.dashboard-key.pem
+
+- name: Render Traefik static configuration
+  ansible.builtin.template:
+    src: traefik.yml.j2
+    dest: "{{ wazuh_base_dir }}/config/traefik/traefik.yml"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0644"
+  when: wazuh_traefik_enabled | bool
+
+- name: Render Traefik dynamic Wazuh routing configuration
+  ansible.builtin.template:
+    src: traefik-wazuh.yml.j2
+    dest: "{{ wazuh_base_dir }}/config/traefik/dynamic/wazuh.yml"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0644"
+  when: wazuh_traefik_enabled | bool
+
+- name: Render Traefik DNS-01 environment secret file
+  ansible.builtin.copy:
+    dest: "{{ wazuh_base_dir }}/secrets/traefik-dns.env"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+    content: |
+      {% for key, value in wazuh_traefik_dns_env.items() %}
+      {{ key }}={{ value }}
+      {% endfor %}
+  when:
+    - wazuh_traefik_enabled | bool
+    - wazuh_traefik_tls_mode == 'dns01'
+    - wazuh_traefik_dns_env | default({}) | length > 0
+  no_log: true
+
+- name: Render Pangolin Newt secret configuration
+  ansible.builtin.template:
+    src: newt-config.json.j2
+    dest: "{{ wazuh_base_dir }}/secrets/newt-config.json"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+  when: wazuh_newt_enabled | bool
+  no_log: true
+
+- name: Render Tailscale authkey environment file
+  ansible.builtin.copy:
+    dest: "{{ wazuh_base_dir }}/secrets/tailscale.env"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+    content: |
+      TS_AUTHKEY={{ wazuh_tailscale_authkey }}
+  when: wazuh_tailscale_enabled | bool
+  no_log: true
+
+- name: Render Tailscale Serve configuration
+  ansible.builtin.template:
+    src: tailscale-serve.json.j2
+    dest: "{{ wazuh_base_dir }}/config/tailscale/serve.json"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0644"
+  when: wazuh_tailscale_enabled | bool
+
+- name: Render Pangolin CLI environment file for Arcane Agent
+  ansible.builtin.copy:
+    dest: "{{ wazuh_base_dir }}/secrets/pangolin-client.env"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+    content: |
+      PANGOLIN_ENDPOINT={{ wazuh_pangolin_client_endpoint }}
+      CLIENT_ID={{ wazuh_pangolin_client_id }}
+      CLIENT_SECRET={{ wazuh_pangolin_client_secret }}
+  when: wazuh_arcane_agent_enabled | bool
+  no_log: true
+
+- name: Render Arcane Agent environment file
+  ansible.builtin.copy:
+    dest: "{{ wazuh_base_dir }}/secrets/arcane-agent.env"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0600"
+    content: |
+      AGENT_MODE=true
+      AGENT_TOKEN={{ wazuh_arcane_agent_token }}
+      AGENT_TRANSPORT={{ wazuh_arcane_agent_transport | default('auto') }}
+      {% if wazuh_arcane_manager_url | default('') | length > 0 %}
+      MANAGER_API_URL={{ wazuh_arcane_manager_url }}
+      {% endif %}
+  when: wazuh_arcane_agent_enabled | bool
+  no_log: true
+
+- name: Prepare OIDC configuration files before starting Compose stack
+  ansible.builtin.include_tasks: oidc.yml
+  vars:
+    wazuh_oidc_apply_securityadmin: false
+  when: wazuh_oidc_enabled | default(false) | bool
+
+- name: Flush handlers before starting Wazuh containers
+  ansible.builtin.meta: flush_handlers
+
+- name: Render Wazuh Docker Compose stack
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ wazuh_base_dir }}/compose.yml"
+    owner: "{{ wazuh_engine_user }}"
+    group: "{{ wazuh_engine_user }}"
+    mode: "0644"
+
+- name: Start Wazuh Compose stack
+  ansible.builtin.command:
+    argv: "{{ wazuh_compose_cmd + ['-f', wazuh_base_dir ~ '/compose.yml', 'up', '-d', '--remove-orphans'] }}"
+    chdir: "{{ wazuh_base_dir }}"
+  become: true
+  become_user: "{{ wazuh_engine_user }}"
+  environment: "{{ wazuh_engine_env }}"
+  changed_when: true
+
+- name: Inspect Wazuh Indexer private bridge IP
+  ansible.builtin.command:
+    argv:
+      - "{{ wazuh_container_cli }}"
+      - inspect
+      - --format
+      - "{{ wazuh_inspect_ip_format }}"
+      - "{{ wazuh_name }}-indexer"
+  become: true
+  become_user: "{{ wazuh_engine_user }}"
+  environment: "{{ wazuh_engine_env }}"
+  register: wazuh_indexer_ip
+  changed_when: false
+
+- name: Wait for Wazuh Indexer HTTPS endpoint over private bridge
+  ansible.builtin.command:
+    argv: >-
+      {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+         + ['curl', '-ks', '-o', '/dev/null', '-w', '%{http_code}',
+            'https://' ~ (wazuh_indexer_ip.stdout | trim) ~ ':9200'] }}
+  become: true
+  become_user: "{{ wazuh_engine_user }}"
+  environment: "{{ wazuh_engine_env }}"
+  register: wazuh_indexer_health
+  until: wazuh_indexer_health.rc == 0 and (wazuh_indexer_health.stdout | trim) in ['200', '401']
+  retries: 24
+  delay: 5
+  changed_when: false
+
+- name: Inspect Wazuh Dashboard private bridge IP
+  ansible.builtin.command:
+    argv:
+      - "{{ wazuh_container_cli }}"
+      - inspect
+      - --format
+      - "{{ wazuh_inspect_ip_format }}"
+      - "{{ wazuh_name }}-dashboard"
+  become: true
+  become_user: "{{ wazuh_engine_user }}"
+  environment: "{{ wazuh_engine_env }}"
+  register: wazuh_dashboard_ip
+  changed_when: false
+
+- name: Wait for Wazuh Dashboard HTTPS endpoint over private bridge
+  ansible.builtin.command:
+    argv: >-
+      {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+         + ['curl', '-ks', '-o', '/dev/null', '-w', '%{http_code}',
+            'https://' ~ (wazuh_dashboard_ip.stdout | trim) ~ ':443/api/status'] }}
+  become: true
+  become_user: "{{ wazuh_engine_user }}"
+  environment: "{{ wazuh_engine_env }}"
+  register: wazuh_dashboard_health
+  until: wazuh_dashboard_health.rc == 0 and (wazuh_dashboard_health.stdout | trim) in ['200', '302', '401']
+  retries: 24
+  delay: 5
+  changed_when: false

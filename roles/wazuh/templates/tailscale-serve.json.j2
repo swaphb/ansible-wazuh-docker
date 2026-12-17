@@ -1,0 +1,25 @@
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }{% if wazuh_tailscale_expose_agents | default(true) %},
+    "1517": {
+      "TCPForward": "wazuh.manager:1517"
+    },
+    "1514": {
+      "TCPForward": "wazuh.manager:1514"
+    },
+    "1515": {
+      "TCPForward": "wazuh.manager:1515"
+    }{% endif %}
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "https+insecure://wazuh.dashboard:443"
+        }
+      }
+    }
+  }
+}

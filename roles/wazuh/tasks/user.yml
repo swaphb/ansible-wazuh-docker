@@ -1,0 +1,91 @@
+---
+- name: Ensure sudo is installed
+  ansible.builtin.package:
+    name: sudo
+    state: present
+
+- name: Determine the admin sudo group
+  ansible.builtin.set_fact:
+    wazuh_admin_group: "{{ 'wheel' if ansible_os_family == 'RedHat' else 'sudo' }}"
+
+- name: Ensure the non-root service user exists
+  ansible.builtin.user:
+    name: "{{ wazuh_user }}"
+    shell: /bin/bash
+    groups: "{{ wazuh_admin_group }}"
+    append: true
+    create_home: true
+    state: present
+
+- name: Configure passwordless sudo for the service user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ wazuh_user }}"
+    content: "{{ wazuh_user }} ALL=(ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "/usr/sbin/visudo -cf %s"
+  when: wazuh_user_passwordless_sudo | bool
+
+- name: Remove passwordless sudo drop-in when disabled
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/{{ wazuh_user }}"
+    state: absent
+  when: not (wazuh_user_passwordless_sudo | bool)
+
+- name: Look up the service user home directory
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ wazuh_user }}"
+
+- name: Record the service user home directory
+  ansible.builtin.set_fact:
+    wazuh_user_home: "{{ getent_passwd[wazuh_user][4] }}"
+
+- name: Ensure the service user .ssh directory exists
+  ansible.builtin.file:
+    path: "{{ wazuh_user_home }}/.ssh"
+    state: directory
+    owner: "{{ wazuh_user }}"
+    group: "{{ wazuh_user }}"
+    mode: "0700"
+
+- name: Read root authorized_keys when present
+  ansible.builtin.slurp:
+    src: /root/.ssh/authorized_keys
+  register: wazuh_root_authorized_keys
+  failed_when: false
+
+- name: Build the list of authorized SSH keys to sync
+  ansible.builtin.set_fact:
+    wazuh_synced_ssh_keys: >-
+      {{ (((wazuh_root_authorized_keys.content | b64decode).splitlines()
+           if wazuh_root_authorized_keys.content is defined else [])
+          + (wazuh_user_extra_ssh_keys | default([])))
+         | map('trim')
+         | reject('equalto', '')
+         | reject('match', '^#')
+         | unique | list }}
+
+- name: Ensure the service user authorized_keys file exists
+  ansible.builtin.file:
+    path: "{{ wazuh_user_home }}/.ssh/authorized_keys"
+    state: touch
+    owner: "{{ wazuh_user }}"
+    group: "{{ wazuh_user }}"
+    mode: "0600"
+    modification_time: preserve
+    access_time: preserve
+  when: wazuh_synced_ssh_keys | length > 0
+
+- name: Sync SSH public keys to the service user
+  ansible.builtin.lineinfile:
+    path: "{{ wazuh_user_home }}/.ssh/authorized_keys"
+    line: "{{ item }}"
+    owner: "{{ wazuh_user }}"
+    group: "{{ wazuh_user }}"
+    mode: "0600"
+    create: true
+  loop: "{{ wazuh_synced_ssh_keys }}"
+  loop_control:
+    label: "ssh-key"

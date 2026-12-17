@@ -1,0 +1,25 @@
+# {{ wazuh_name }} published-port ingress policy, managed by ansible-{{ wazuh_name }}.
+# Loaded by {{ wazuh_name }}-ingress.service. Do not edit by hand.
+table inet {{ wazuh_nft_table }}
+delete table inet {{ wazuh_nft_table }}
+table inet {{ wazuh_nft_table }} {
+{% for p in wazuh_ingress_ports if p.external %}
+{% set fam = 'ipv6' if ':' in p.bind else 'ipv4' %}
+{% set cidrs = p.allow_from | select('search', ':') | list if fam == 'ipv6' else p.allow_from | reject('search', ':') | list %}
+  set a_{{ p.id }} {
+    type {{ fam }}_addr
+    flags interval
+{% if cidrs %}
+    elements = { {{ cidrs | join(', ') }} }
+{% endif %}
+  }
+{% endfor %}
+
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+{% for p in wazuh_ingress_ports if p.external %}
+{% set ipkw = 'ip6' if ':' in p.bind else 'ip' %}
+    meta l4proto {{ p.proto }} ct status dnat ct original proto-dst {{ p.port }}{% if p.bind not in ['0.0.0.0', '::'] %} ct original {{ ipkw }} daddr {{ p.bind }}{% endif %} ct state new {{ ipkw }} saddr != @a_{{ p.id }} counter drop comment "{{ wazuh_name }}:{{ p.name }} {{ p.proto }}/{{ p.port }} on {{ p.bind }}"
+{% endfor %}
+  }
+}

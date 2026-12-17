@@ -1,0 +1,42 @@
+title = "ansible-wazuh-docker gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "ansible-wazuh-unencrypted-yaml-secret"
+description = "Detects unencrypted Wazuh, Traefik, Newt, Tailscale, Arcane, Pangolin, or OIDC secrets in YAML files"
+regex = '''(?i)\b(wazuh_indexer_admin_password|wazuh_indexer_kibanaserver_password|wazuh_indexer_manager_password|wazuh_manager_api_password|wazuh_manager_wui_password|wazuh_newt_secret|wazuh_arcane_agent_token|wazuh_pangolin_client_secret|wazuh_tailscale_authkey|wazuh_oidc_client_secret|wazuh_pocketid_api_key|CF_DNS_API_TOKEN)\s*:\s*["']?([^"'\s#\{\}!][^"'\n#]*)["']?'''
+path = '''(?i)\.ya?ml$'''
+secretGroup = 2
+keywords = [
+  "wazuh_indexer_admin_password",
+  "wazuh_indexer_kibanaserver_password",
+  "wazuh_indexer_manager_password",
+  "wazuh_manager_api_password",
+  "wazuh_manager_wui_password",
+  "wazuh_newt_secret",
+  "wazuh_arcane_agent_token",
+  "wazuh_pangolin_client_secret",
+  "wazuh_tailscale_authkey",
+  "wazuh_oidc_client_secret",
+  "wazuh_pocketid_api_key",
+  "CF_DNS_API_TOKEN",
+]
+
+  [rules.allowlist]
+  regexes = [
+    '''!vault''',
+    '''^\s*$''',
+    '''(?i)^(CHANGE_ME|REPLACE_ME|replace-with-|your-|example|dummy|placeholder|tskey-auth-example)''',
+  ]
+  paths = [
+    '''\.example$''',
+    '''^scripts/''',
+  ]
+
+[allowlist]
+description = "Global allowlist for example templates and test fixtures"
+paths = [
+  '''\.example$''',
+]

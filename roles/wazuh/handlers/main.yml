@@ -1,0 +1,28 @@
+---
+- name: Reload ufw
+  ansible.builtin.command:
+    argv: [ufw, reload]
+  changed_when: true
+
+- name: Reload firewalld
+  ansible.builtin.command:
+    argv: [firewall-cmd, --reload]
+  changed_when: true
+
+# reloaded runs ExecReload (an atomic nft -f replacement) and starts the unit
+# if it is not running. Never use restarted here.
+- name: Reload service ingress
+  ansible.builtin.systemd:
+    name: "{{ wazuh_name }}-ingress.service"
+    state: reloaded
+    daemon_reload: true
+
+- name: Apply sysctl
+  ansible.builtin.command:
+    argv: [sysctl, --system]
+  changed_when: true
+
+- name: Restart fail2ban
+  ansible.builtin.systemd:
+    name: fail2ban
+    state: restarted

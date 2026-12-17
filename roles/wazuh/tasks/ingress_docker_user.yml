@@ -1,0 +1,164 @@
+---
+- name: Decide whether this service needs IPv4 or IPv6 DOCKER-USER chains
+  ansible.builtin.set_fact:
+    wazuh_docker_user_needed_v4: >-
+      {{ wazuh_ingress_state == 'present' and wazuh_firewall_enabled | bool
+         and (wazuh_ingress_ports | default([]) | selectattr('external') | rejectattr('bind', 'search', ':') | list | length > 0) }}
+    wazuh_docker_user_needed_v6: >-
+      {{ wazuh_ingress_state == 'present' and wazuh_firewall_enabled | bool
+         and (wazuh_ingress_ports | default([]) | selectattr('external') | selectattr('bind', 'search', ':') | list | length > 0) }}
+
+- name: Assert the chain prefix leaves room for the publication id suffix
+  ansible.builtin.assert:
+    that: wazuh_fw_chain | length <= 21
+
+- name: Read the live IPv4 DOCKER-USER chain
+  ansible.builtin.command:
+    argv: [iptables, -S, DOCKER-USER]
+  register: wazuh_docker_user_live
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Find live IPv4 DOCKER-USER rules the registry does not own
+  ansible.builtin.set_fact:
+    wazuh_docker_user_unregistered: >-
+      {{ wazuh_docker_user_live.stdout_lines | default([])
+         | select('match', '^-A DOCKER-USER ')
+         | reject('search', 'docker-user-registry:')
+         | reject('equalto', '-A DOCKER-USER -j RETURN')
+         | list }}
+
+- name: Refuse to erase unregistered IPv4 DOCKER-USER rules
+  ansible.builtin.assert:
+    that: wazuh_docker_user_takeover | default(false) | bool or wazuh_docker_user_unregistered | length == 0
+    fail_msg: >-
+      DOCKER-USER (IPv4) has rules this registry does not own: {{ wazuh_docker_user_unregistered }}.
+      Move them into /etc/ufw/docker-user.d/local.rules and local.jump with a
+      docker-user-registry:local comment, or set wazuh_docker_user_takeover.
+
+- name: Schedule a reload that removes unregistered IPv4 rules on takeover
+  ansible.builtin.debug:
+    msg: "Taking over IPv4 DOCKER-USER, removing {{ wazuh_docker_user_unregistered }}"
+  changed_when: true
+  notify: Reload ufw
+  when: wazuh_docker_user_takeover | default(false) | bool and wazuh_docker_user_unregistered | length > 0
+
+- name: Read the live IPv6 DOCKER-USER chain
+  ansible.builtin.command:
+    argv: [ip6tables, -S, DOCKER-USER]
+  register: wazuh_docker_user_live6
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Find live IPv6 DOCKER-USER rules the registry does not own
+  ansible.builtin.set_fact:
+    wazuh_docker_user_unregistered6: >-
+      {{ wazuh_docker_user_live6.stdout_lines | default([])
+         | select('match', '^-A DOCKER-USER ')
+         | reject('search', 'docker-user-registry:')
+         | reject('equalto', '-A DOCKER-USER -j RETURN')
+         | list }}
+
+- name: Refuse to erase unregistered IPv6 DOCKER-USER rules
+  ansible.builtin.assert:
+    that: wazuh_docker_user_takeover | default(false) | bool or wazuh_docker_user_unregistered6 | length == 0
+    fail_msg: >-
+      DOCKER-USER (IPv6) has rules this registry does not own: {{ wazuh_docker_user_unregistered6 }}.
+      Move them into /etc/ufw/docker-user.d/local.rules6 and local.jump6 with a
+      docker-user-registry:local comment, or set wazuh_docker_user_takeover.
+
+- name: Schedule a reload that removes unregistered IPv6 rules on takeover
+  ansible.builtin.debug:
+    msg: "Taking over IPv6 DOCKER-USER, removing {{ wazuh_docker_user_unregistered6 }}"
+  changed_when: true
+  notify: Reload ufw
+  when: wazuh_docker_user_takeover | default(false) | bool and wazuh_docker_user_unregistered6 | length > 0
+
+- name: Create the DOCKER-USER registry
+  ansible.builtin.file:
+    path: /etc/ufw/docker-user.d
+    state: directory
+    mode: "0750"
+
+- name: Register this service's IPv4 chains and jumps
+  ansible.builtin.template:
+    src: "docker-user-svc.{{ item }}.j2"
+    dest: "/etc/ufw/docker-user.d/{{ wazuh_name }}.{{ item }}"
+    mode: "0640"
+  loop: [rules, jump]
+  when: wazuh_docker_user_needed_v4
+
+- name: Unregister this service's IPv4 chains and jumps when not needed
+  ansible.builtin.file:
+    path: "/etc/ufw/docker-user.d/{{ wazuh_name }}.{{ item }}"
+    state: absent
+  loop: [rules, jump]
+  when: not wazuh_docker_user_needed_v4
+
+- name: Register this service's IPv6 chains and jumps
+  ansible.builtin.template:
+    src: "docker-user-svc.{{ item }}.j2"
+    dest: "/etc/ufw/docker-user.d/{{ wazuh_name }}.{{ item }}"
+    mode: "0640"
+  loop: [rules6, jump6]
+  when: wazuh_docker_user_needed_v6
+
+- name: Unregister this service's IPv6 chains and jumps when not needed
+  ansible.builtin.file:
+    path: "/etc/ufw/docker-user.d/{{ wazuh_name }}.{{ item }}"
+    state: absent
+  loop: [rules6, jump6]
+  when: not wazuh_docker_user_needed_v6
+
+- name: Find every registered IPv4 fragment
+  ansible.builtin.find:
+    paths: /etc/ufw/docker-user.d
+    patterns: ["*.rules", "*.jump"]
+  register: wazuh_docker_user_found
+
+- name: Read every registered IPv4 fragment
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ wazuh_docker_user_found.files | default([]) }}"
+  register: wazuh_docker_user_fragments
+
+- name: Render the shared IPv4 DOCKER-USER block from the registry
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after.rules
+    marker: "# {mark} ANSIBLE MANAGED DOCKER-USER REGISTRY"
+    insertafter: EOF
+    block: "{{ lookup('ansible.builtin.template', 'docker-user-registry.j2') }}"
+  notify: Reload ufw
+
+- name: Find every registered IPv6 fragment
+  ansible.builtin.find:
+    paths: /etc/ufw/docker-user.d
+    patterns: ["*.rules6", "*.jump6"]
+  register: wazuh_docker_user_found6
+
+- name: Check whether /etc/ufw/after6.rules already contains the DOCKER-USER registry block
+  ansible.builtin.slurp:
+    src: /etc/ufw/after6.rules
+  register: wazuh_after6_raw
+  failed_when: false
+
+- name: Read every registered IPv6 fragment
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ wazuh_docker_user_found6.files | default([]) }}"
+  register: wazuh_docker_user_fragments6
+
+- name: Render the shared IPv6 DOCKER-USER block from the registry
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after6.rules
+    marker: "# {mark} ANSIBLE MANAGED DOCKER-USER REGISTRY"
+    insertafter: EOF
+    block: "{{ lookup('ansible.builtin.template', 'docker-user-registry6.j2') }}"
+  notify: Reload ufw
+  when: >-
+    wazuh_docker_user_needed_v6
+    or (wazuh_docker_user_found6.files | default([]) | length > 0)
+    or (wazuh_after6_raw.content is defined and 'ANSIBLE MANAGED DOCKER-USER REGISTRY' in (wazuh_after6_raw.content | b64decode))
+    or (wazuh_docker_user_takeover | default(false) | bool and wazuh_docker_user_unregistered6 | length > 0)

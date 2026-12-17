@@ -1,0 +1,248 @@
+{% macro published_ports(port_list) %}
+{% if port_list | default([]) | length > 0 %}
+    ports:
+{% for p in port_list %}
+      - "{{ ('[' ~ p.bind ~ ']') if ':' in p.bind else p.bind }}:{{ p.port }}:{{ p.internal_port }}/{{ p.proto }}"
+{% endfor %}
+{% endif %}
+{% endmacro %}
+{% set _direct_mode = (not wazuh_traefik_enabled) and (not wazuh_newt_enabled) and (not wazuh_tailscale_enabled) %}
+{% set _dashboard_ports = [] %}
+{% set _manager_ports = [] %}
+{% if _direct_mode %}
+{% for p in wazuh_ingress_ports | default([]) %}
+{% if (p.internal_port | int) == 443 %}
+{% set _ = _dashboard_ports.append(p) %}
+{% elif (p.internal_port | int) in [1517, 1514, 1515, 55000] %}
+{% set _ = _manager_ports.append(p) %}
+{% endif %}
+{% endfor %}
+{% endif %}
+services:
+  wazuh.indexer:
+    image: docker.io/wazuh/wazuh-indexer:{{ wazuh_version }}
+    container_name: {{ wazuh_name }}-indexer
+    hostname: wazuh.indexer
+    restart: {{ wazuh_restart_policy }}
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms{{ wazuh_indexer_heap_size }} -Xmx{{ wazuh_indexer_heap_size }}"
+    ulimits:
+{% if not wazuh_lxc_mode %}
+      memlock:
+        soft: -1
+        hard: -1
+{% endif %}
+      nofile:
+        soft: 65536
+        hard: 65536
+    secrets:
+      - source: indexer_credentials
+        target: wazuh-credentials
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - ./config/certs/wazuh.indexer-key.pem:/etc/wazuh-indexer/certs/indexer-key.pem:ro
+      - ./config/certs/wazuh.indexer.pem:/etc/wazuh-indexer/certs/indexer.pem:ro
+      - ./config/certs/root-ca.pem:/etc/wazuh-indexer/certs/root-ca.pem:ro
+      - ./config/certs/admin.pem:/etc/wazuh-indexer/certs/admin.pem:ro
+      - ./config/certs/admin-key.pem:/etc/wazuh-indexer/certs/admin-key.pem:ro
+{% if wazuh_oidc_enabled | default(false) %}
+      - ./config/wazuh_indexer/opensearch-security/config.yml:/etc/wazuh-indexer/opensearch-security/config.yml:ro
+      - ./config/wazuh_indexer/opensearch-security/roles_mapping.yml:/etc/wazuh-indexer/opensearch-security/roles_mapping.yml:ro
+{% endif %}
+    networks:
+      wazuh-net:
+        aliases:
+          - wazuh.indexer
+
+  wazuh.manager:
+    image: docker.io/wazuh/wazuh-manager:{{ wazuh_version }}
+    container_name: {{ wazuh_name }}-manager
+    hostname: wazuh.manager
+    restart: {{ wazuh_restart_policy }}
+    depends_on:
+      - wazuh.indexer
+    ulimits:
+{% if not wazuh_lxc_mode %}
+      memlock:
+        soft: -1
+        hard: -1
+{% endif %}
+      nofile:
+        soft: 65536
+        hard: 65536
+    secrets:
+      - source: manager_credentials
+        target: wazuh-credentials
+    volumes:
+      - wazuh-manager-api-configuration:/var/ossec/api/configuration
+      - wazuh-manager-etc:/var/ossec/etc
+      - wazuh-manager-logs:/var/ossec/logs
+      - wazuh-manager-queue:/var/ossec/queue
+      - wazuh-manager-var-multigroups:/var/ossec/var/multigroups
+      - wazuh-manager-integrations:/var/ossec/integrations
+      - wazuh-manager-active-response:/var/ossec/active-response/bin
+      - wazuh-manager-agentless:/var/ossec/agentless
+      - wazuh-manager-wodles:/var/ossec/wodles
+      - ./config/certs/root-ca.pem:/etc/ssl/root-ca.pem:ro
+      - ./config/certs/wazuh.manager-remoted.pem:/etc/ssl/remoted.pem:ro
+      - ./config/certs/wazuh.manager-remoted-key.pem:/etc/ssl/remoted-key.pem:ro
+      - ./config/certs/wazuh.manager-apid.pem:/etc/ssl/apid.pem:ro
+      - ./config/certs/wazuh.manager-apid-key.pem:/etc/ssl/apid-key.pem:ro
+{% if _direct_mode %}
+{{ published_ports(_manager_ports) }}
+{%- endif %}
+    networks:
+      wazuh-net:
+        aliases:
+          - wazuh.manager
+
+  wazuh.dashboard:
+    image: docker.io/wazuh/wazuh-dashboard:{{ wazuh_version }}
+    container_name: {{ wazuh_name }}-dashboard
+    hostname: wazuh.dashboard
+    restart: {{ wazuh_restart_policy }}
+    depends_on:
+      - wazuh.indexer
+      - wazuh.manager
+    secrets:
+      - source: dashboard_credentials
+        target: wazuh-credentials
+    volumes:
+      - ./config/certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
+      - ./config/certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
+      - ./config/certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh-dashboard-custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+{% if wazuh_oidc_enabled | default(false) %}
+      - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+{% endif %}
+{% if _direct_mode %}
+{{ published_ports(_dashboard_ports) }}
+{%- endif %}
+    networks:
+      wazuh-net:
+        aliases:
+          - wazuh.dashboard
+{% if wazuh_traefik_enabled %}
+
+  traefik:
+    image: docker.io/library/traefik:{{ wazuh_traefik_version }}
+    container_name: {{ wazuh_name }}-traefik
+    restart: {{ wazuh_restart_policy }}
+    depends_on:
+      - wazuh.dashboard
+      - wazuh.manager
+{{ published_ports(wazuh_ingress_ports) }}
+{%- if wazuh_traefik_tls_mode == 'dns01' and (wazuh_traefik_dns_env | default({}) | length > 0) %}
+    env_file:
+      - ./secrets/traefik-dns.env
+{% endif %}
+    volumes:
+      - ./config/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./config/traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./config/traefik/letsencrypt:/letsencrypt
+    networks:
+      - wazuh-net
+{% endif %}
+{% if wazuh_newt_enabled %}
+
+  newt:
+    image: docker.io/fosrl/newt:{{ wazuh_newt_version }}
+    container_name: {{ wazuh_name }}-newt
+    restart: {{ wazuh_restart_policy }}
+    environment:
+      NEWT_CONFIG_FILE: /run/secrets/newt-config.json
+    secrets:
+      - source: newt_config
+        target: newt-config.json
+    networks:
+      - wazuh-net
+{% endif %}
+{% if wazuh_tailscale_enabled %}
+
+  tailscale:
+    image: docker.io/tailscale/tailscale:{{ wazuh_tailscale_version }}
+    container_name: {{ wazuh_name }}-tailscale
+    hostname: {{ wazuh_tailscale_hostname }}
+    restart: {{ wazuh_restart_policy }}
+    env_file:
+      - ./secrets/tailscale.env
+    environment:
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "{{ 'true' if wazuh_tailscale_userspace else 'false' }}"
+{% if wazuh_tailscale_extra_args | default('') | length > 0 %}
+      TS_EXTRA_ARGS: {{ wazuh_tailscale_extra_args | to_json }}
+{% endif %}
+{% if not wazuh_tailscale_userspace %}
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - "/dev/net/tun:/dev/net/tun"
+{% endif %}
+    volumes:
+      - ./config/tailscale/serve.json:/config/serve.json:ro
+      - wazuh-tailscale-state:/var/lib/tailscale
+    networks:
+      - wazuh-net
+{% endif %}
+{% if wazuh_arcane_agent_enabled %}
+
+  arcane-pangolin-client:
+    image: docker.io/fosrl/pangolin-cli:{{ wazuh_pangolin_cli_version }}
+    container_name: {{ wazuh_name }}-arcane-pangolin-client
+    restart: {{ wazuh_restart_policy }}
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - "/dev/net/tun:/dev/net/tun"
+    env_file:
+      - ./secrets/pangolin-client.env
+    networks:
+      - wazuh-net
+
+  arcane-agent:
+    image: ghcr.io/getarcaneapp/agent:{{ wazuh_arcane_agent_version }}
+    container_name: {{ wazuh_name }}-arcane-agent
+    restart: {{ wazuh_restart_policy }}
+    network_mode: "service:arcane-pangolin-client"
+    depends_on:
+      - arcane-pangolin-client
+    env_file:
+      - ./secrets/arcane-agent.env
+    volumes:
+      - {{ '/var/run/docker.sock' if wazuh_container_engine == 'docker' else '/run/podman/podman.sock' }}:/var/run/docker.sock
+{% endif %}
+
+secrets:
+  indexer_credentials:
+    file: ./secrets/indexer.env
+  manager_credentials:
+    file: ./secrets/manager.env
+  dashboard_credentials:
+    file: ./secrets/dashboard.env
+{% if wazuh_newt_enabled %}
+  newt_config:
+    file: ./secrets/newt-config.json
+{% endif %}
+
+volumes:
+  wazuh-indexer-data:
+  wazuh-manager-api-configuration:
+  wazuh-manager-etc:
+  wazuh-manager-logs:
+  wazuh-manager-queue:
+  wazuh-manager-var-multigroups:
+  wazuh-manager-integrations:
+  wazuh-manager-active-response:
+  wazuh-manager-agentless:
+  wazuh-manager-wodles:
+  wazuh-dashboard-config:
+  wazuh-dashboard-custom:
+{% if wazuh_tailscale_enabled %}
+  wazuh-tailscale-state:
+{% endif %}
+
+networks:
+  wazuh-net:
+    driver: bridge

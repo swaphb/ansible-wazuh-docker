@@ -1,0 +1,327 @@
+---
+- name: Configure Wazuh OIDC and Pocket ID integration
+  when: wazuh_oidc_enabled | default(false) | bool
+  tags:
+    - oidc
+  block:
+    - name: Resolve effective OIDC discovery URL
+      ansible.builtin.set_fact:
+        wazuh_oidc_effective_connect_url: >-
+          {{ wazuh_oidc_connect_url
+             if (wazuh_oidc_connect_url | default('') | length > 0)
+             else ((wazuh_pocketid_url | default('') | regex_replace('/$', '')) ~ '/.well-known/openid-configuration'
+                   if (wazuh_pocketid_url | default('') | length > 0) else '') }}
+        wazuh_oidc_callback_url: "{{ (wazuh_oidc_base_redirect_url | regex_replace('/$', '')) ~ '/auth/openid/login' }}"
+        wazuh_oidc_config_owner: "{{ '0' if not (wazuh_podman_rootless | default(false) | bool) else wazuh_engine_user }}"
+        wazuh_oidc_config_group: "{{ '101' if not (wazuh_podman_rootless | default(false) | bool) else wazuh_engine_user }}"
+
+    - name: Assert OIDC discovery URL is configured
+      ansible.builtin.assert:
+        that:
+          - wazuh_oidc_effective_connect_url | length > 0
+          - wazuh_oidc_base_redirect_url | default('') | length > 0
+        fail_msg: >-
+          wazuh_oidc_enabled is true, so set wazuh_oidc_connect_url (or wazuh_pocketid_url)
+          and wazuh_oidc_base_redirect_url.
+
+    - name: Ensure OIDC secret and configuration directories exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ wazuh_base_dir }}/secrets"
+          owner: "{{ wazuh_engine_user }}"
+          group: "{{ wazuh_engine_user }}"
+          mode: "0700"
+        - path: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security"
+          owner: "{{ wazuh_oidc_config_owner }}"
+          group: "{{ wazuh_oidc_config_group }}"
+          mode: "0750"
+        - path: "{{ wazuh_base_dir }}/config/wazuh_dashboard"
+          owner: "{{ wazuh_oidc_config_owner }}"
+          group: "{{ wazuh_oidc_config_group }}"
+          mode: "0750"
+
+    - name: Check for persisted Pocket ID OIDC client credentials
+      ansible.builtin.stat:
+        path: "{{ wazuh_base_dir }}/secrets/oidc-client.json"
+      register: wazuh_oidc_client_file
+      when: wazuh_pocketid_bootstrap_enabled | default(false) | bool
+
+    - name: Bootstrap OIDC client in Pocket ID when not yet persisted
+      when:
+        - wazuh_pocketid_bootstrap_enabled | default(false) | bool
+        - not wazuh_oidc_client_file.stat.exists
+      block:
+        - name: Assert Pocket ID bootstrap variables are provided
+          ansible.builtin.assert:
+            that:
+              - wazuh_pocketid_url | default('') | length > 0
+              - wazuh_pocketid_api_key | default('') | length > 0
+            fail_msg: >-
+              wazuh_pocketid_bootstrap_enabled is true, so wazuh_pocketid_url and
+              wazuh_pocketid_api_key must be set.
+
+        - name: Create Wazuh OIDC client in Pocket ID
+          ansible.builtin.uri:
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients"
+            method: POST
+            headers:
+              X-API-Key: "{{ wazuh_pocketid_api_key }}"
+            body_format: json
+            body:
+              name: "{{ wazuh_pocketid_client_name }}"
+              callbackURLs:
+                - "{{ wazuh_oidc_callback_url }}"
+              isPublic: false
+            status_code:
+              - 200
+              - 201
+            return_content: true
+          register: wazuh_pocketid_client_create
+          no_log: true
+
+        - name: Restrict Pocket ID OIDC client to allowed user groups
+          ansible.builtin.uri:
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_create.json.id }}/allowed-user-groups"
+            method: PUT
+            headers:
+              X-API-Key: "{{ wazuh_pocketid_api_key }}"
+            body_format: json
+            body:
+              userGroupIds: "{{ wazuh_pocketid_allowed_user_groups }}"
+            status_code:
+              - 200
+              - 204
+          when: wazuh_pocketid_allowed_user_groups | default([]) | length > 0
+          no_log: true
+
+        - name: Generate client secret for Pocket ID OIDC client
+          ansible.builtin.uri:
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_create.json.id }}/secret"
+            method: POST
+            headers:
+              X-API-Key: "{{ wazuh_pocketid_api_key }}"
+            status_code:
+              - 200
+              - 201
+            return_content: true
+          register: wazuh_pocketid_secret_create
+          no_log: true
+
+        - name: Persist Pocket ID OIDC client credentials
+          ansible.builtin.copy:
+            dest: "{{ wazuh_base_dir }}/secrets/oidc-client.json"
+            owner: "{{ wazuh_engine_user }}"
+            group: "{{ wazuh_engine_user }}"
+            mode: "0600"
+            content: >-
+              {{
+                {
+                  'client_id': wazuh_pocketid_client_create.json.id,
+                  'client_secret': wazuh_pocketid_secret_create.json.secret,
+                  'callback_url': wazuh_oidc_callback_url
+                } | to_nice_json
+              }}
+          no_log: true
+
+    - name: Read persisted Pocket ID OIDC client credentials
+      ansible.builtin.slurp:
+        src: "{{ wazuh_base_dir }}/secrets/oidc-client.json"
+      register: wazuh_oidc_client_raw
+      when: wazuh_pocketid_bootstrap_enabled | default(false) | bool
+      no_log: true
+
+    - name: Set effective OIDC client credentials from Pocket ID secret file
+      ansible.builtin.set_fact:
+        wazuh_oidc_effective_client_id: "{{ (wazuh_oidc_client_raw.content | b64decode | from_json).client_id }}"
+        wazuh_oidc_effective_client_secret: "{{ (wazuh_oidc_client_raw.content | b64decode | from_json).client_secret }}"
+      when: wazuh_pocketid_bootstrap_enabled | default(false) | bool
+      no_log: true
+
+    - name: Set effective OIDC client credentials from variables
+      ansible.builtin.set_fact:
+        wazuh_oidc_effective_client_id: "{{ wazuh_oidc_client_id }}"
+        wazuh_oidc_effective_client_secret: "{{ wazuh_oidc_client_secret }}"
+      when: not (wazuh_pocketid_bootstrap_enabled | default(false) | bool)
+      no_log: true
+
+    - name: Assert OIDC client ID and secret are available
+      ansible.builtin.assert:
+        that:
+          - wazuh_oidc_effective_client_id | default('') | length > 0
+          - wazuh_oidc_effective_client_secret | default('') | length > 0
+        fail_msg: >-
+          OIDC client credentials are empty. Provide wazuh_oidc_client_id and
+          wazuh_oidc_client_secret, or enable wazuh_pocketid_bootstrap_enabled.
+
+    - name: Render OpenSearch Security OIDC configuration
+      ansible.builtin.template:
+        src: opensearch-security-config.yml.j2
+        dest: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/config.yml"
+        owner: "{{ wazuh_oidc_config_owner }}"
+        group: "{{ wazuh_oidc_config_group }}"
+        mode: "0640"
+      register: wazuh_oidc_security_config
+
+    - name: Render OpenSearch Security roles mapping
+      ansible.builtin.template:
+        src: opensearch-roles-mapping.yml.j2
+        dest: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/roles_mapping.yml"
+        owner: "{{ wazuh_oidc_config_owner }}"
+        group: "{{ wazuh_oidc_config_group }}"
+        mode: "0640"
+      register: wazuh_oidc_roles_mapping
+
+    - name: Render Wazuh Dashboard OIDC configuration
+      ansible.builtin.template:
+        src: opensearch-dashboards.yml.j2
+        dest: "{{ wazuh_base_dir }}/config/wazuh_dashboard/opensearch_dashboards.yml"
+        owner: "{{ wazuh_oidc_config_owner }}"
+        group: "{{ wazuh_oidc_config_group }}"
+        mode: "0640"
+      register: wazuh_oidc_dashboards_config
+      no_log: true
+
+    - name: Apply OpenSearch Security configuration and verify health
+      when: wazuh_oidc_apply_securityadmin | default(true) | bool
+      block:
+        - name: Compute current OpenSearch Security config hash
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - >-
+                import hashlib, pathlib;
+                h = hashlib.sha256();
+                [h.update(pathlib.Path(p).read_bytes()) for p in
+                ['{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/config.yml',
+                 '{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/roles_mapping.yml']];
+                print(h.hexdigest())
+          register: wazuh_oidc_security_hash
+          changed_when: false
+
+        - name: Check last applied OpenSearch Security config hash
+          ansible.builtin.stat:
+            path: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/.securityadmin-applied.sha256"
+          register: wazuh_oidc_applied_marker
+
+        - name: Read last applied OpenSearch Security config hash
+          ansible.builtin.slurp:
+            src: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/.securityadmin-applied.sha256"
+          register: wazuh_oidc_applied_raw
+          when: wazuh_oidc_applied_marker.stat.exists
+
+        - name: Determine whether securityadmin.sh must run
+          ansible.builtin.set_fact:
+            wazuh_oidc_needs_securityadmin: >-
+              {{ (not wazuh_oidc_applied_marker.stat.exists)
+                 or ((wazuh_oidc_applied_raw.content | b64decode | trim) != (wazuh_oidc_security_hash.stdout | trim)) }}
+
+        - name: Apply OpenSearch Security configuration with securityadmin.sh
+          ansible.builtin.command:
+            argv:
+              - "{{ wazuh_container_cli }}"
+              - exec
+              - -e
+              - JAVA_HOME=/usr/share/wazuh-indexer/jdk
+              - "{{ wazuh_name }}-indexer"
+              - /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh
+              - -cd
+              - /etc/wazuh-indexer/opensearch-security/
+              - -nhnv
+              - -cacert
+              - /etc/wazuh-indexer/certs/root-ca.pem
+              - -cert
+              - /etc/wazuh-indexer/certs/admin.pem
+              - -key
+              - /etc/wazuh-indexer/certs/admin-key.pem
+              - -h
+              - 127.0.0.1
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          when: wazuh_oidc_needs_securityadmin | bool
+          changed_when: true
+
+        - name: Record applied OpenSearch Security config hash
+          ansible.builtin.copy:
+            dest: "{{ wazuh_base_dir }}/config/wazuh_indexer/opensearch-security/.securityadmin-applied.sha256"
+            owner: "{{ wazuh_engine_user }}"
+            group: "{{ wazuh_engine_user }}"
+            mode: "0600"
+            content: "{{ wazuh_oidc_security_hash.stdout | trim }}\n"
+          when: wazuh_oidc_needs_securityadmin | bool
+
+        - name: Restart Wazuh Dashboard when OIDC dashboard config changed
+          ansible.builtin.command:
+            argv:
+              - "{{ wazuh_container_cli }}"
+              - restart
+              - "{{ wazuh_name }}-dashboard"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          when: wazuh_oidc_dashboards_config.changed
+          changed_when: true
+
+        - name: Inspect Wazuh Indexer private bridge IP
+          ansible.builtin.command:
+            argv:
+              - "{{ wazuh_container_cli }}"
+              - inspect
+              - --format
+              - "{{ wazuh_inspect_ip_format }}"
+              - "{{ wazuh_name }}-indexer"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_indexer_ip
+          changed_when: false
+
+        - name: Inspect Wazuh Dashboard private bridge IP
+          ansible.builtin.command:
+            argv:
+              - "{{ wazuh_container_cli }}"
+              - inspect
+              - --format
+              - "{{ wazuh_inspect_ip_format }}"
+              - "{{ wazuh_name }}-dashboard"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_dashboard_ip
+          changed_when: false
+
+        - name: Wait for Wazuh Indexer HTTPS endpoint over private bridge
+          ansible.builtin.command:
+            argv: >-
+              {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+                 + ['curl', '-ks', '-o', '/dev/null', '-w', '%{http_code}',
+                    'https://' ~ (wazuh_oidc_indexer_ip.stdout | trim) ~ ':9200'] }}
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_indexer_health
+          until: wazuh_oidc_indexer_health.rc == 0 and (wazuh_oidc_indexer_health.stdout | trim) in ['200', '401']
+          retries: 24
+          delay: 5
+          changed_when: false
+
+        - name: Wait for Wazuh Dashboard HTTPS endpoint over private bridge
+          ansible.builtin.command:
+            argv: >-
+              {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+                 + ['curl', '-ks', '-o', '/dev/null', '-w', '%{http_code}',
+                    'https://' ~ (wazuh_oidc_dashboard_ip.stdout | trim) ~ ':443/api/status'] }}
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_dashboard_health
+          until: wazuh_oidc_dashboard_health.rc == 0 and (wazuh_oidc_dashboard_health.stdout | trim) in ['200', '302', '401']
+          retries: 24
+          delay: 5
+          changed_when: false

@@ -1,0 +1,58 @@
+_meta:
+  type: "rolesmapping"
+  config_version: 2
+
+all_access:
+  reserved: false
+  backend_roles:
+    - "admin"
+{% for group in wazuh_oidc_admin_groups | default([]) %}
+    - {{ group | to_json }}
+{% endfor %}
+  description: "Maps admin and OIDC admin groups to all_access"
+
+own_index:
+  reserved: false
+  users:
+    - "*"
+  description: "Allow full access to an index named like the username"
+
+logstash:
+  reserved: false
+  backend_roles:
+    - "logstash"
+
+kibana_user:
+  reserved: false
+  backend_roles:
+    - "kibanauser"
+{% for group in wazuh_oidc_readonly_groups | default([]) %}
+    - {{ group | to_json }}
+{% endfor %}
+  description: "Maps kibanauser and OIDC read-only groups to kibana_user"
+
+readall:
+  reserved: false
+  backend_roles:
+    - "readall"
+{% for group in wazuh_oidc_readonly_groups | default([]) %}
+    - {{ group | to_json }}
+{% endfor %}
+
+manage_snapshots:
+  reserved: false
+  backend_roles:
+    - "snapshotrestore"
+
+kibana_server:
+  reserved: true
+  users:
+    - "kibanaserver"
+
+security_rest_api_access:
+  reserved: false
+  backend_roles:
+    - "admin"
+{% for group in wazuh_oidc_admin_groups | default([]) %}
+    - {{ group | to_json }}
+{% endfor %}

@@ -1,0 +1,11 @@
+{% for f in wazuh_docker_user_fragments.results | default([]) | sort(attribute='item.path') if f.item.path.endswith('.rules') %}
+{{ f.content | b64decode }}
+{% endfor %}
+*filter
+:DOCKER-USER - [0:0]
+-F DOCKER-USER
+{% for f in wazuh_docker_user_fragments.results | default([]) | sort(attribute='item.path') if f.item.path.endswith('.jump') %}
+{{ f.content | b64decode | trim }}
+{% endfor %}
+-A DOCKER-USER -m comment --comment docker-user-registry:final -j RETURN
+COMMIT

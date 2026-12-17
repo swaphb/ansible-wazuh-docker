@@ -1,0 +1,44 @@
+api:
+  dashboard: false
+
+log:
+  level: INFO
+
+entryPoints:
+{% if wazuh_traefik_enable_http_redirect | default(false) %}
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+{% endif %}
+  websecure:
+    address: ":443"
+  wazuh-1517:
+    address: ":1517"
+  wazuh-1514:
+    address: ":1514"
+  wazuh-1515:
+    address: ":1515"
+{% if wazuh_traefik_expose_api | default(false) %}
+  wazuh-55000:
+    address: ":55000"
+{% endif %}
+
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+{% if wazuh_traefik_tls_mode == 'dns01' %}
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: {{ wazuh_traefik_acme_email | to_json }}
+      storage: /letsencrypt/acme.json
+      dnsChallenge:
+        provider: {{ wazuh_traefik_dns_provider | to_json }}
+{% endif %}

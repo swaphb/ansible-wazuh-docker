@@ -1,0 +1,156 @@
+---
+- name: Decide whether this service needs an ingress table
+  ansible.builtin.set_fact:
+    wazuh_nft_needed: >-
+      {{ wazuh_ingress_state == 'present' and wazuh_firewall_enabled | bool
+         and (wazuh_ingress_ports | default([]) | selectattr('external') | list | length > 0) }}
+
+- name: Install nftables
+  ansible.builtin.package:
+    name: nftables
+    state: present
+  when: wazuh_nft_needed
+
+- name: Create the ingress policy directory
+  ansible.builtin.file:
+    path: /etc/nftables.d
+    state: directory
+    mode: "0750"
+  when: wazuh_nft_needed
+
+- name: Render this service's ingress table
+  ansible.builtin.template:
+    src: ingress.nft.j2
+    dest: "/etc/nftables.d/{{ wazuh_name }}-ingress.nft"
+    mode: "0640"
+    validate: /usr/sbin/nft -c -f %s
+  notify: Reload service ingress
+  when: wazuh_nft_needed
+
+- name: Install the ingress unit
+  ansible.builtin.template:
+    src: ingress.service.j2
+    dest: "/etc/systemd/system/{{ wazuh_name }}-ingress.service"
+    mode: "0644"
+  notify: Reload service ingress
+  when: wazuh_nft_needed
+
+- name: Start and enable the ingress unit
+  ansible.builtin.systemd:
+    name: "{{ wazuh_name }}-ingress.service"
+    state: started
+    enabled: true
+    daemon_reload: true
+  when: wazuh_nft_needed
+
+- name: Read the hash of the policy the unit last loaded
+  ansible.builtin.slurp:
+    src: "/run/{{ wazuh_name }}-ingress.loaded"
+  register: wazuh_nft_loaded
+  failed_when: false
+  when: wazuh_nft_needed
+
+- name: Hash the desired policy file
+  ansible.builtin.stat:
+    path: "/etc/nftables.d/{{ wazuh_name }}-ingress.nft"
+    checksum_algorithm: sha256
+  register: wazuh_nft_file
+  when: wazuh_nft_needed
+
+- name: Reload when the live policy is not the desired file
+  ansible.builtin.debug:
+    msg: "The live {{ wazuh_nft_table }} policy does not match the policy file; reloading."
+  changed_when: true
+  notify: Reload service ingress
+  when: >-
+    wazuh_nft_needed and (wazuh_nft_loaded.content is not defined
+    or (wazuh_nft_loaded.content | b64decode).split() | first | default('') != wazuh_nft_file.stat.checksum | default('-'))
+
+- name: Create the engine drop-in directories for the startup gate
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    mode: "0755"
+  loop: [docker.service, podman-restart.service]
+  when: wazuh_nft_needed
+
+- name: Gate container startup on this service's ingress policy
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/50-{{ wazuh_name }}-ingress.conf"
+    mode: "0644"
+    content: |
+      # Managed by ansible-{{ wazuh_name }}. Containers must not start without
+      # this service's published-port policy.
+      [Unit]
+      Wants={{ wazuh_name }}-ingress.service
+      After={{ wazuh_name }}-ingress.service
+
+      [Service]
+      ExecStartPre=/bin/sh -c 'nft list table inet {{ wazuh_nft_table }} >/dev/null'
+  loop: [docker.service, podman-restart.service]
+  register: wazuh_nft_gate
+  when: wazuh_nft_needed
+
+- name: Load the startup gate
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: wazuh_nft_needed and wazuh_nft_gate is changed
+
+- name: Remove the startup gate when the policy is no longer needed
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d/50-{{ wazuh_name }}-ingress.conf"
+    state: absent
+  loop: [docker.service, podman-restart.service]
+  register: wazuh_nft_gate_removed
+  when: not wazuh_nft_needed
+
+- name: Unload the startup gate
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: not wazuh_nft_needed and wazuh_nft_gate_removed is changed
+
+- name: Stop and disable the ingress unit when it is no longer needed
+  ansible.builtin.systemd:
+    name: "{{ wazuh_name }}-ingress.service"
+    state: stopped
+    enabled: false
+  failed_when: false
+  when: not wazuh_nft_needed
+
+- name: Delete the live ingress table when it is no longer needed
+  ansible.builtin.command:
+    argv: [nft, delete, table, inet, "{{ wazuh_nft_table }}"]
+  register: wazuh_nft_delete
+  changed_when: wazuh_nft_delete.rc == 0
+  failed_when: wazuh_nft_delete.rc != 0 and 'No such file or directory' not in wazuh_nft_delete.stderr
+  when: not wazuh_nft_needed
+
+- name: Remove the ingress table and unit when it is no longer needed
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/nftables.d/{{ wazuh_name }}-ingress.nft"
+    - "/etc/systemd/system/{{ wazuh_name }}-ingress.service"
+    - "/run/{{ wazuh_name }}-ingress.loaded"
+  when: not wazuh_nft_needed
+
+- name: Look for an enabled nftables.service that flushes the whole ruleset
+  ansible.builtin.shell: |
+    set -o pipefail
+    systemctl is-enabled --quiet nftables.service || exit 0
+    grep -lE '^[[:space:]]*flush[[:space:]]+ruleset' /etc/sysconfig/nftables.conf /etc/nftables.conf 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  register: wazuh_nft_flushers
+  changed_when: false
+  check_mode: false
+  when: wazuh_nft_needed
+
+- name: Warn that restarting nftables.service drops this policy
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ wazuh_nft_flushers.stdout_lines | join(', ') }} contain "flush ruleset" and
+      nftables.service is enabled. A manual `systemctl restart nftables` removes
+      {{ wazuh_nft_table }} until `systemctl reload {{ wazuh_name }}-ingress` runs. Boot order is safe.
+  when: wazuh_nft_needed and wazuh_nft_flushers.stdout | length > 0

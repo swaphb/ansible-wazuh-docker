@@ -1,0 +1,22 @@
+# Local inventory and secrets
+inventory/hosts.yml
+group_vars/wazuh.yml
+host_vars/
+*.retry
+.vault_pass
+.vault_pass*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Nix / direnv
+result
+result-*
+.direnv/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
