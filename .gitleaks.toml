@@ -1,42 +1,73 @@
-title = "ansible-wazuh-docker gitleaks configuration"
+title = "ansible-wazuh-docker Gitleaks Configuration"
 
 [extend]
 useDefault = true
 
 [[rules]]
-id = "ansible-wazuh-unencrypted-yaml-secret"
-description = "Detects unencrypted Wazuh, Traefik, Newt, Tailscale, Arcane, Pangolin, or OIDC secrets in YAML files"
-regex = '''(?i)\b(wazuh_indexer_admin_password|wazuh_indexer_kibanaserver_password|wazuh_indexer_manager_password|wazuh_manager_api_password|wazuh_manager_wui_password|wazuh_newt_secret|wazuh_arcane_agent_token|wazuh_pangolin_client_secret|wazuh_tailscale_authkey|wazuh_oidc_client_secret|wazuh_pocketid_api_key|CF_DNS_API_TOKEN)\s*:\s*["']?([^"'\s#\{\}!][^"'\n#]*)["']?'''
-path = '''(?i)\.ya?ml$'''
-secretGroup = 2
-keywords = [
-  "wazuh_indexer_admin_password",
-  "wazuh_indexer_kibanaserver_password",
-  "wazuh_indexer_manager_password",
-  "wazuh_manager_api_password",
-  "wazuh_manager_wui_password",
-  "wazuh_newt_secret",
-  "wazuh_arcane_agent_token",
-  "wazuh_pangolin_client_secret",
-  "wazuh_tailscale_authkey",
-  "wazuh_oidc_client_secret",
-  "wazuh_pocketid_api_key",
-  "CF_DNS_API_TOKEN",
-]
+id = "plaintext-yaml-secret"
+description = "Plaintext password, secret, token, authkey, or key in YAML; encrypt with Ansible Vault or use a placeholder"
+regex = '''(?i)[\w.-]*(?:password|passwd|secret|token|api_?key|auth_?key|private_?key|credential)[\w.-]*[ \t]*:[ \t]*["']?[^\s"'#{}\[\]]{8,}'''
+path = '''\.ya?ml(\.example|\.sample|\.dist|\.tmpl)?$'''
+keywords = ["pass", "secret", "token", "key", "credential"]
 
-  [rules.allowlist]
+  [[rules.allowlists]]
+  description = "Values that are templated references, Vault tags, or explicit placeholders"
+  regexTarget = "match"
   regexes = [
-    '''!vault''',
-    '''^\s*$''',
-    '''(?i)^(CHANGE_ME|REPLACE_ME|replace-with-|your-|example|dummy|placeholder|tskey-auth-example)''',
-  ]
-  paths = [
-    '''\.example$''',
-    '''^scripts/''',
+    '''[:=][ \t]*["']?(?:\{\{|\$\{|\$\(|!vault|\$ANSIBLE_VAULT|op://|vault:|ENC\[|<[^>]+>)''',
+    '''(?i)[:=][ \t]*["']?(?:REPLACE_ME|CHANGE_?ME|replace-with-[A-Za-z0-9_-]+|changeit|example|placeholder|dummy|tskey-auth-example(?:-[A-Za-z0-9_-]+)?|arc_etkn_example(?:_[A-Za-z0-9_-]+)?|xxx+|\*{3,}|null|none|~)\b''',
   ]
 
-[allowlist]
-description = "Global allowlist for example templates and test fixtures"
-paths = [
-  '''\.example$''',
-]
+[[rules]]
+id = "unencrypted-ansible-vault"
+description = "Ansible Vault file is not encrypted; run ansible-vault encrypt before committing"
+regex = '''(?m)^[A-Za-z_]\w*[ \t]*:'''
+path = '''(^|/)vault\.ya?ml$'''
+
+[[rules]]
+id = "dotenv-secret"
+description = "Secret assignment in a dotenv file; real .env files belong in .gitignore and templates hold placeholders"
+regex = '''(?im)^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Z0-9_]*[ \t]*=[ \t]*["']?[^\s"'#]{8,}'''
+path = '''(^|/)\.env(\.[\w.-]+)?$'''
+keywords = ["pass", "secret", "token", "key", "credential"]
+
+  [[rules.allowlists]]
+  description = "Values that are templated references or explicit placeholders"
+  regexTarget = "match"
+  regexes = [
+    '''=[ \t]*["']?(?:\{\{|\$\{|\$\(|op://|vault:|ENC\[|<[^>]+>)''',
+    '''(?i)=[ \t]*["']?(?:REPLACE_ME|CHANGE_?ME|replace-with-[A-Za-z0-9_-]+|changeit|example|placeholder|dummy|tskey-auth-example(?:-[A-Za-z0-9_-]+)?|arc_etkn_example(?:_[A-Za-z0-9_-]+)?|xxx+|\*{3,})\b''',
+  ]
+
+[[rules]]
+id = "local-secret-store"
+description = "File from a local secret store, vault password file, or runtime secret artifact was committed; remove it and rotate its contents"
+path = '''(^|/)(\.generated_secrets/|secrets/|\.vault[-_]pass(word)?(\.txt)?$|acme\.json$|oidc-client\.json$|newt-config\.json$)'''
+
+[[rules]]
+id = "tailscale-auth-key"
+description = "Tailscale authentication key; store in Ansible Vault rather than plaintext"
+regex = '''\b(tskey-auth-[A-Za-z0-9_-]{16,})\b'''
+secretGroup = 1
+keywords = ["tskey-auth-"]
+
+  [[rules.allowlists]]
+  description = "Explicit example Tailscale auth key placeholders"
+  regexTarget = "match"
+  regexes = [
+    '''(?i)^tskey-auth-example(?:-[A-Za-z0-9_-]+)?$''',
+  ]
+
+[[rules]]
+id = "arcane-agent-token"
+description = "Arcane Agent enrollment token; store in Ansible Vault rather than plaintext"
+regex = '''\b(arc_etkn_[A-Za-z0-9_-]{20,})\b'''
+secretGroup = 1
+keywords = ["arc_etkn_"]
+
+  [[rules.allowlists]]
+  description = "Explicit example Arcane Agent token placeholders"
+  regexTarget = "match"
+  regexes = [
+    '''(?i)^arc_etkn_example(?:_[A-Za-z0-9_-]+)?$''',
+  ]

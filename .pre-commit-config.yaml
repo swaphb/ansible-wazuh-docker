@@ -3,6 +3,6 @@ repos:
     hooks:
       - id: gitleaks
         name: gitleaks secret scan
-        entry: gitleaks protect --staged --config .gitleaks.toml --redact --verbose
+        entry: gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml .
         language: system
         pass_filenames: false

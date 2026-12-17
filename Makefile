@@ -8,7 +8,7 @@ EFFECTIVE_USER := $(if $(filter 1,$(BOOTSTRAP)),root,$(ANSIBLE_USER))
 VAULT_FLAGS    := $(if $(filter 1,$(VAULT)),--ask-vault-pass,)
 ANSIBLE_FLAGS  := -i $(INVENTORY) -u $(EFFECTIVE_USER) $(VAULT_FLAGS) $(EXTRA_ARGS)
 
-.PHONY: help bootstrap bootstrap-user bootstrap-oidc deploy check lint audit
+.PHONY: help bootstrap bootstrap-user bootstrap-oidc deploy check test secrets lint audit
 
 help:
 	@echo "Targets:"
@@ -17,7 +17,9 @@ help:
 	@echo "  make bootstrap-oidc  Run OIDC and Pocket ID bootstrap tasks (--tags oidc)"
 	@echo "  make deploy          Run full site.yml as $(ANSIBLE_USER) (set VAULT=1 for Vault)"
 	@echo "  make check           Dry-run site.yml with --check --diff"
-	@echo "  make lint            Run Python syntax, CI guards, Compose variants, and Gitleaks"
+	@echo "  make test            Run Python syntax, CI guards, regression tests, and Compose variants"
+	@echo "  make secrets         Scan working tree and git history with Gitleaks"
+	@echo "  make lint            Run make test and make secrets"
 	@echo "  make audit           Run the published-port audit (--tags audit)"
 
 bootstrap:
@@ -35,11 +37,17 @@ deploy:
 check:
 	ansible-playbook site.yml $(ANSIBLE_FLAGS) --check --diff
 
-lint:
+test:
 	python3 -m py_compile scripts/*.py
 	python3 scripts/test-ci-guards.py
+	python3 scripts/test-regressions.py
 	python3 scripts/validate-compose-variants.py
-	gitleaks dir --config .gitleaks.toml --redact --verbose .
+
+secrets:
+	gitleaks dir --config .gitleaks.toml --redact --no-banner .
+	gitleaks git --config .gitleaks.toml --redact --no-banner .
+
+lint: test secrets
 
 audit:
 	ansible-playbook site.yml $(ANSIBLE_FLAGS) --tags audit

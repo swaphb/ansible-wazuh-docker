@@ -36,5 +36,6 @@ jobs:
           nix develop --command bash -euo pipefail -c '
             python3 -m py_compile scripts/*.py
             python3 scripts/test-ci-guards.py
+            python3 scripts/test-regressions.py
             python3 scripts/validate-compose-variants.py --require-nix
           '

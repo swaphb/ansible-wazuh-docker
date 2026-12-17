@@ -47,7 +47,7 @@ wazuh_traefik_tls_mode: "dns01"
 wazuh_traefik_acme_email: "admin@example.com"
 wazuh_traefik_dns_provider: "cloudflare"
 wazuh_traefik_dns_env:
-  CF_DNS_API_TOKEN: "replace-with-vault-encrypted-cloudflare-token"
+  CF_DNS_API_TOKEN: "REPLACE_ME"
 
 # Optional: redirect HTTP :80 -> HTTPS :443, or expose Wazuh REST API :55000.
 wazuh_traefik_enable_http_redirect: false
@@ -58,15 +58,15 @@ wazuh_traefik_expose_api: false
 # ---------------------------------------------------------------------------
 wazuh_newt_enabled: true
 wazuh_newt_endpoint: "https://pangolin.example.com"
-wazuh_newt_id: "replace-with-newt-id"
-wazuh_newt_secret: "replace-with-vault-encrypted-newt-secret"
+wazuh_newt_id: "REPLACE_ME"
+wazuh_newt_secret: "REPLACE_ME"
 
 # ---------------------------------------------------------------------------
 # Overlay ingress: Tailscale Docker sidecar (zero host ports)
 # ---------------------------------------------------------------------------
 wazuh_tailscale_enabled: false
 wazuh_tailscale_hostname: "wazuh"
-wazuh_tailscale_authkey: "tskey-auth-example-replace-with-vault-secret"
+wazuh_tailscale_authkey: "tskey-auth-example-REPLACE_ME"
 # Set true to avoid requiring /dev/net/tun in restricted LXC containers.
 wazuh_tailscale_userspace: false
 wazuh_tailscale_expose_agents: true
@@ -75,12 +75,12 @@ wazuh_tailscale_expose_agents: true
 # Private host management: Arcane Agent + Pangolin CLI (zero host ports)
 # ---------------------------------------------------------------------------
 wazuh_arcane_agent_enabled: false
-wazuh_arcane_agent_token: "replace-with-vault-encrypted-arcane-token"
+wazuh_arcane_agent_token: "REPLACE_ME"
 wazuh_arcane_agent_transport: "auto"
 wazuh_arcane_manager_url: "https://arcane.internal.example.com"
 wazuh_pangolin_client_endpoint: "https://pangolin.example.com"
-wazuh_pangolin_client_id: "replace-with-pangolin-client-id"
-wazuh_pangolin_client_secret: "replace-with-vault-encrypted-pangolin-client-secret"
+wazuh_pangolin_client_id: "REPLACE_ME"
+wazuh_pangolin_client_secret: "REPLACE_ME"
 
 # ---------------------------------------------------------------------------
 # OIDC & Pocket ID authentication bootstrap
@@ -88,7 +88,7 @@ wazuh_pangolin_client_secret: "replace-with-vault-encrypted-pangolin-client-secr
 wazuh_oidc_enabled: false
 wazuh_pocketid_bootstrap_enabled: false
 wazuh_pocketid_url: "https://id.example.com"
-wazuh_pocketid_api_key: "replace-with-vault-encrypted-pocketid-api-key"
+wazuh_pocketid_api_key: "REPLACE_ME"
 wazuh_pocketid_client_name: "Wazuh"
 wazuh_oidc_base_redirect_url: "https://wazuh.lan.example.com"
 wazuh_oidc_admin_groups:
