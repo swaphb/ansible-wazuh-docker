@@ -4,7 +4,7 @@ upgrade_type = security
 download_updates = yes
 apply_updates = yes
 random_sleep = 300
-{% if ansible_pkg_mgr == 'dnf5' %}
+{% if ansible_facts['pkg_mgr'] == 'dnf5' %}
 reboot = never
 {% endif %}
 

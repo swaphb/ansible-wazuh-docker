@@ -9,6 +9,13 @@
 # or false for a standard VM / bare-metal host (role configures sysctl automatically).
 wazuh_lxc_mode: true
 
+# Existing host with Docker or Podman already installed (see README.md for caveats):
+# wazuh_install_engine: false
+# wazuh_user: "your-existing-sudo-user"
+# wazuh_firewall_enabled: false
+# wazuh_fail2ban_enabled: false
+# wazuh_unattended_upgrades_enabled: false
+
 # OpenSearch JVM heap size for wazuh.indexer (set to ~50% of available RAM, max 31g).
 wazuh_indexer_heap_size: "2g"
 
@@ -72,30 +79,44 @@ wazuh_tailscale_userspace: false
 wazuh_tailscale_expose_agents: true
 
 # ---------------------------------------------------------------------------
-# Private host management: Arcane Agent + Pangolin CLI (zero host ports)
+# Private host management: Arcane Agent (pangolin | tailscale | standalone)
 # ---------------------------------------------------------------------------
 wazuh_arcane_agent_enabled: false
+# "pangolin" (shares arcane-pangolin-client), "tailscale" (shares tailscale sidecar),
+# or "standalone" (attaches directly to wazuh-net without Pangolin or Tailscale).
+wazuh_arcane_agent_network_mode: "pangolin"
 wazuh_arcane_agent_token: "REPLACE_ME"
 wazuh_arcane_agent_transport: "auto"
 wazuh_arcane_manager_url: "https://arcane.internal.example.com"
+# Required only when wazuh_arcane_agent_network_mode is "pangolin":
 wazuh_pangolin_client_endpoint: "https://pangolin.example.com"
 wazuh_pangolin_client_id: "REPLACE_ME"
 wazuh_pangolin_client_secret: "REPLACE_ME"
 
 # ---------------------------------------------------------------------------
-# OIDC & Pocket ID authentication bootstrap
+# OIDC authentication (any OIDC provider or Pocket ID auto-bootstrap)
 # ---------------------------------------------------------------------------
 wazuh_oidc_enabled: false
-wazuh_pocketid_bootstrap_enabled: false
-wazuh_pocketid_url: "https://id.example.com"
-wazuh_pocketid_api_key: "REPLACE_ME"
-wazuh_pocketid_client_name: "Wazuh"
 wazuh_oidc_base_redirect_url: "https://wazuh.lan.example.com"
+wazuh_oidc_subject_key: "preferred_username"
+wazuh_oidc_roles_key: "groups"
+wazuh_oidc_scopes: "openid profile email groups"
 wazuh_oidc_admin_groups:
   - "wazuh-admins"
 wazuh_oidc_readonly_groups: []
 # Keep local basic-auth enabled for break-glass admin access.
 wazuh_oidc_allow_basic_auth: true
+
+# Option A: Generic OIDC provider (leave wazuh_pocketid_bootstrap_enabled: false)
+# wazuh_oidc_connect_url: "https://idp.example.com/.well-known/openid-configuration"
+# wazuh_oidc_client_id: "REPLACE_ME"
+# wazuh_oidc_client_secret: "REPLACE_ME"
+
+# Option B: Pocket ID automated client bootstrap
+wazuh_pocketid_bootstrap_enabled: false
+wazuh_pocketid_url: "https://id.example.com"
+wazuh_pocketid_api_key: "REPLACE_ME"
+wazuh_pocketid_client_name: "Wazuh"
 
 # ---------------------------------------------------------------------------
 # Optional Wazuh credential overrides (auto-generated in /opt/wazuh/secrets if omitted)

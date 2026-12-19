@@ -6,7 +6,7 @@
 
 - name: Determine the admin sudo group
   ansible.builtin.set_fact:
-    wazuh_admin_group: "{{ 'wheel' if ansible_os_family == 'RedHat' else 'sudo' }}"
+    wazuh_admin_group: "{{ 'wheel' if ansible_facts['os_family'] == 'RedHat' else 'sudo' }}"
 
 - name: Ensure the non-root service user exists
   ansible.builtin.user:
@@ -40,7 +40,7 @@
 
 - name: Record the service user home directory
   ansible.builtin.set_fact:
-    wazuh_user_home: "{{ getent_passwd[wazuh_user][4] }}"
+    wazuh_user_home: "{{ ansible_facts['getent_passwd'][wazuh_user][4] }}"
 
 - name: Ensure the service user .ssh directory exists
   ansible.builtin.file:

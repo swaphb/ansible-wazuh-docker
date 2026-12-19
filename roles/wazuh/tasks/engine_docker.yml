@@ -7,10 +7,10 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
 
 - name: Install Docker CE on RHEL-family hosts
-  when: ansible_os_family == 'RedHat'
+  when: ansible_facts['os_family'] == 'RedHat'
   block:
     - name: List existing Podman containers
       ansible.builtin.command:
@@ -55,8 +55,8 @@
         mode: "0644"
       vars:
         wazuh_docker_repo_distro: >-
-          {{ 'fedora' if ansible_distribution == 'Fedora'
-             else ('centos' if ansible_distribution == 'CentOS' else 'rhel') }}
+          {{ 'fedora' if ansible_facts['distribution'] == 'Fedora'
+             else ('centos' if ansible_facts['distribution'] == 'CentOS' else 'rhel') }}
 
     - name: Install Docker CE
       ansible.builtin.package:

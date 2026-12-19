@@ -49,6 +49,24 @@ kibana_server:
   users:
     - "kibanaserver"
 
+dashboard_server:
+  reserved: true
+  hidden: false
+  users:
+    - "kibanaserver"
+
+wazuh_manager:
+  reserved: true
+  hidden: false
+  users:
+    - "wazuh-manager"
+
+wazuh_ai_assistant:
+  reserved: true
+  hidden: false
+  users:
+    - "*"
+
 security_rest_api_access:
   reserved: false
   backend_roles:

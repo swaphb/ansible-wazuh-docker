@@ -43,6 +43,7 @@ jobs:
             python3 scripts/update-service-pins.py --apply --require-nix
             python3 scripts/validate-service-images.py
             python3 scripts/test-ci-guards.py
+            python3 scripts/test-regressions.py
             python3 scripts/validate-compose-variants.py --require-nix
             python3 scripts/create-service-update-pr.py
           '

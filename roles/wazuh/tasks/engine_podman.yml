@@ -56,15 +56,15 @@
 - name: Assert a sha256 checksum is pinned for this host architecture
   ansible.builtin.assert:
     that:
-      - ansible_architecture in wazuh_compose_sha256
-    fail_msg: "No pinned docker-compose sha256 checksum for architecture {{ ansible_architecture }}."
+      - ansible_facts['architecture'] in wazuh_compose_sha256
+    fail_msg: "No pinned docker-compose sha256 checksum for architecture {{ ansible_facts['architecture'] }}."
 
 - name: Install the pinned docker-compose binary
   ansible.builtin.get_url:
-    url: "https://github.com/docker/compose/releases/download/{{ wazuh_compose_version }}/docker-compose-linux-{{ ansible_architecture }}"
+    url: "https://github.com/docker/compose/releases/download/{{ wazuh_compose_version }}/docker-compose-linux-{{ ansible_facts['architecture'] }}"
     dest: /usr/local/bin/docker-compose
     mode: "0755"
-    checksum: "sha256:{{ wazuh_compose_sha256[ansible_architecture] }}"
+    checksum: "sha256:{{ wazuh_compose_sha256[ansible_facts['architecture']] }}"
 
 - name: Enable the Podman API socket and boot-time restarts (rootful)
   ansible.builtin.systemd:

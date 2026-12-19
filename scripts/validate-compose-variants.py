@@ -146,7 +146,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "lxc-debian-docker-full-dns01-oidc",
             {
-                "ansible_os_family": "Debian",
+                "ansible_facts": {"os_family": "Debian"},
                 "wazuh_lxc_mode": True,
                 "wazuh_container_engine": "docker",
                 "wazuh_podman_rootless": False,
@@ -172,7 +172,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "vm-redhat-podman-rootful-passthrough-oidc-only",
             {
-                "ansible_os_family": "RedHat",
+                "ansible_facts": {"os_family": "RedHat"},
                 "wazuh_lxc_mode": False,
                 "wazuh_container_engine": "podman",
                 "wazuh_podman_rootless": False,
@@ -198,7 +198,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "lxc-redhat-podman-rootless-traefik-tailscale-userspace",
             {
-                "ansible_os_family": "RedHat",
+                "ansible_facts": {"os_family": "RedHat"},
                 "wazuh_lxc_mode": True,
                 "wazuh_container_engine": "podman",
                 "wazuh_podman_rootless": True,
@@ -219,7 +219,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "lxc-debian-docker-newt-only",
             {
-                "ansible_os_family": "Debian",
+                "ansible_facts": {"os_family": "Debian"},
                 "wazuh_lxc_mode": True,
                 "wazuh_container_engine": "docker",
                 "wazuh_podman_rootless": False,
@@ -236,7 +236,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "vm-redhat-podman-tailscale-only",
             {
-                "ansible_os_family": "RedHat",
+                "ansible_facts": {"os_family": "RedHat"},
                 "wazuh_lxc_mode": False,
                 "wazuh_container_engine": "podman",
                 "wazuh_podman_rootless": False,
@@ -253,7 +253,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "lxc-debian-docker-direct-only",
             {
-                "ansible_os_family": "Debian",
+                "ansible_facts": {"os_family": "Debian"},
                 "wazuh_lxc_mode": True,
                 "wazuh_container_engine": "docker",
                 "wazuh_podman_rootless": False,
@@ -270,7 +270,7 @@ def validate_variants(errors: list[str]) -> int:
         (
             "vm-debian-docker-direct-loopback",
             {
-                "ansible_os_family": "Debian",
+                "ansible_facts": {"os_family": "Debian"},
                 "wazuh_lxc_mode": False,
                 "wazuh_container_engine": "docker",
                 "wazuh_podman_rootless": False,

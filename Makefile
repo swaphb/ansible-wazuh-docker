@@ -8,13 +8,14 @@ EFFECTIVE_USER := $(if $(filter 1,$(BOOTSTRAP)),root,$(ANSIBLE_USER))
 VAULT_FLAGS    := $(if $(filter 1,$(VAULT)),--ask-vault-pass,)
 ANSIBLE_FLAGS  := -i $(INVENTORY) -u $(EFFECTIVE_USER) $(VAULT_FLAGS) $(EXTRA_ARGS)
 
-.PHONY: help bootstrap bootstrap-user bootstrap-oidc deploy check test secrets lint audit
+.PHONY: help bootstrap bootstrap-user bootstrap-oidc firewall deploy check test secrets lint audit
 
 help:
 	@echo "Targets:"
 	@echo "  make bootstrap       First-time full deployment connecting as root (BOOTSTRAP=1)"
 	@echo "  make bootstrap-user  Create the $(ANSIBLE_USER) admin user and SSH keys as root"
 	@echo "  make bootstrap-oidc  Run OIDC and Pocket ID bootstrap tasks (--tags oidc)"
+	@echo "  make firewall        Update host firewall and container ingress rules (--tags firewall)"
 	@echo "  make deploy          Run full site.yml as $(ANSIBLE_USER) (set VAULT=1 for Vault)"
 	@echo "  make check           Dry-run site.yml with --check --diff"
 	@echo "  make test            Run Python syntax, CI guards, regression tests, and Compose variants"
@@ -30,6 +31,9 @@ bootstrap-user:
 
 bootstrap-oidc:
 	ansible-playbook site.yml $(ANSIBLE_FLAGS) --tags oidc
+
+firewall:
+	ansible-playbook site.yml $(ANSIBLE_FLAGS) --tags firewall
 
 deploy:
 	ansible-playbook site.yml $(ANSIBLE_FLAGS)

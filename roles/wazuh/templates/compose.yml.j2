@@ -26,6 +26,14 @@ services:
     restart: {{ wazuh_restart_policy }}
     environment:
       OPENSEARCH_JAVA_OPTS: "-Xms{{ wazuh_indexer_heap_size }} -Xmx{{ wazuh_indexer_heap_size }}"
+      bootstrap.memory_lock: "{{ 'false' if wazuh_lxc_mode else 'true' }}"
+      network.host: "0.0.0.0"
+      node.name: "wazuh.indexer"
+      cluster.initial_cluster_manager_nodes: "wazuh.indexer"
+      discovery.seed_hosts: "wazuh.indexer"
+      node.max_local_storage_nodes: "1"
+      plugins.security.allow_default_init_securityindex: "true"
+      NODES_DN: "CN=wazuh.indexer,OU=Wazuh,O=Wazuh,L=California,C=US"
     ulimits:
 {% if not wazuh_lxc_mode %}
       memlock:
@@ -40,14 +48,14 @@ services:
         target: wazuh-credentials
     volumes:
       - wazuh-indexer-data:/var/lib/wazuh-indexer
-      - ./config/certs/wazuh.indexer-key.pem:/etc/wazuh-indexer/certs/indexer-key.pem:ro
-      - ./config/certs/wazuh.indexer.pem:/etc/wazuh-indexer/certs/indexer.pem:ro
-      - ./config/certs/root-ca.pem:/etc/wazuh-indexer/certs/root-ca.pem:ro
-      - ./config/certs/admin.pem:/etc/wazuh-indexer/certs/admin.pem:ro
-      - ./config/certs/admin-key.pem:/etc/wazuh-indexer/certs/admin-key.pem:ro
+      - ./config/certs/root-ca.pem:/usr/share/wazuh-indexer/config/certs/root-ca.pem:ro
+      - ./config/certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/config/certs/indexer-key.pem:ro
+      - ./config/certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/config/certs/indexer.pem:ro
+      - ./config/certs/admin.pem:/usr/share/wazuh-indexer/config/certs/admin.pem:ro
+      - ./config/certs/admin-key.pem:/usr/share/wazuh-indexer/config/certs/admin-key.pem:ro
 {% if wazuh_oidc_enabled | default(false) %}
-      - ./config/wazuh_indexer/opensearch-security/config.yml:/etc/wazuh-indexer/opensearch-security/config.yml:ro
-      - ./config/wazuh_indexer/opensearch-security/roles_mapping.yml:/etc/wazuh-indexer/opensearch-security/roles_mapping.yml:ro
+      - ./config/wazuh_indexer/opensearch-security/config.yml:/usr/share/wazuh-indexer/config/wazuh-indexer-security/config.yml:ro
+      - ./config/wazuh_indexer/opensearch-security/roles_mapping.yml:/usr/share/wazuh-indexer/config/wazuh-indexer-security/roles_mapping.yml:ro
 {% endif %}
     networks:
       wazuh-net:
@@ -61,6 +69,11 @@ services:
     restart: {{ wazuh_restart_policy }}
     depends_on:
       - wazuh.indexer
+    environment:
+      WAZUH_INDEXER_HOSTS: "wazuh.indexer:9200"
+      WAZUH_NODE_NAME: "manager"
+      WAZUH_CLUSTER_NODES: "wazuh.manager"
+      WAZUH_CLUSTER_BIND_ADDR: "wazuh.manager"
     ulimits:
 {% if not wazuh_lxc_mode %}
       memlock:
@@ -68,26 +81,25 @@ services:
         hard: -1
 {% endif %}
       nofile:
-        soft: 65536
-        hard: 65536
+        soft: {{ 65536 if wazuh_lxc_mode else 655360 }}
+        hard: {{ 65536 if wazuh_lxc_mode else 655360 }}
     secrets:
       - source: manager_credentials
         target: wazuh-credentials
     volumes:
-      - wazuh-manager-api-configuration:/var/ossec/api/configuration
-      - wazuh-manager-etc:/var/ossec/etc
-      - wazuh-manager-logs:/var/ossec/logs
-      - wazuh-manager-queue:/var/ossec/queue
-      - wazuh-manager-var-multigroups:/var/ossec/var/multigroups
-      - wazuh-manager-integrations:/var/ossec/integrations
-      - wazuh-manager-active-response:/var/ossec/active-response/bin
-      - wazuh-manager-agentless:/var/ossec/agentless
-      - wazuh-manager-wodles:/var/ossec/wodles
-      - ./config/certs/root-ca.pem:/etc/ssl/root-ca.pem:ro
-      - ./config/certs/wazuh.manager-remoted.pem:/etc/ssl/remoted.pem:ro
-      - ./config/certs/wazuh.manager-remoted-key.pem:/etc/ssl/remoted-key.pem:ro
-      - ./config/certs/wazuh.manager-apid.pem:/etc/ssl/apid.pem:ro
-      - ./config/certs/wazuh.manager-apid-key.pem:/etc/ssl/apid-key.pem:ro
+      - wazuh-manager-api-configuration:/var/wazuh-manager/api/configuration
+      - wazuh-manager-etc:/etc/wazuh-manager
+      - wazuh-manager-logs:/var/wazuh-manager/logs
+      - wazuh-manager-queue:/var/wazuh-manager/queue
+      - wazuh-manager-var-multigroups:/var/wazuh-manager/var/multigroups
+      - wazuh-manager-data:/var/wazuh-manager/data
+      - ./config/certs/root-ca.pem:/etc/wazuh-manager/ca/root-ca.pem:ro
+      - ./config/certs/root-ca.pem:/etc/wazuh-manager/certs/root-ca.pem:ro
+      - ./config/certs/root-ca.pem:/etc/wazuh-manager/certs/indexer-ca.pem:ro
+      - ./config/certs/wazuh.manager-remoted.pem:/etc/wazuh-manager/certs/remoted.pem:ro
+      - ./config/certs/wazuh.manager-remoted-key.pem:/etc/wazuh-manager/certs/remoted-key.pem:ro
+      - ./config/certs/wazuh.manager-apid.pem:/etc/wazuh-manager/certs/apid.pem:ro
+      - ./config/certs/wazuh.manager-apid-key.pem:/etc/wazuh-manager/certs/apid-key.pem:ro
 {% if _direct_mode %}
 {{ published_ports(_manager_ports) }}
 {%- endif %}
@@ -104,17 +116,26 @@ services:
     depends_on:
       - wazuh.indexer
       - wazuh.manager
+    environment:
+      SERVER_HOST: "0.0.0.0"
+      OPENSEARCH_HOSTS: "https://wazuh.indexer:9200"
+      WAZUH_API_URL: "https://wazuh.manager"
+      SERVER_SSL_CERTIFICATE: "/usr/share/wazuh-dashboard/config/certs/dashboard.pem"
+      SERVER_SSL_KEY: "/usr/share/wazuh-dashboard/config/certs/dashboard-key.pem"
+      OPENSEARCH_SSL_CERTIFICATE_AUTHORITIES: "[/usr/share/wazuh-dashboard/config/certs/indexer-ca.pem]"
+      WAZUH_API_CA: "/usr/share/wazuh-dashboard/config/certs/manager-ca.pem"
     secrets:
       - source: dashboard_credentials
         target: wazuh-credentials
     volumes:
-      - ./config/certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
-      - ./config/certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
-      - ./config/certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
-      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - ./config/certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/config/certs/dashboard.pem:ro
+      - ./config/certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/config/certs/dashboard-key.pem:ro
+      - ./config/certs/root-ca.pem:/usr/share/wazuh-dashboard/config/certs/indexer-ca.pem:ro
+      - ./config/certs/root-ca.pem:/usr/share/wazuh-dashboard/config/certs/manager-ca.pem:ro
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/config
       - wazuh-dashboard-custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
 {% if wazuh_oidc_enabled | default(false) %}
-      - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - ./config/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml
 {% endif %}
 {% if _direct_mode %}
 {{ published_ports(_dashboard_ports) }}
@@ -151,7 +172,7 @@ services:
     container_name: {{ wazuh_name }}-newt
     restart: {{ wazuh_restart_policy }}
     environment:
-      NEWT_CONFIG_FILE: /run/secrets/newt-config.json
+      CONFIG_FILE: /run/secrets/newt-config.json
     secrets:
       - source: newt_config
         target: newt-config.json
@@ -187,6 +208,8 @@ services:
       - wazuh-net
 {% endif %}
 {% if wazuh_arcane_agent_enabled %}
+{% set _arcane_net_mode = wazuh_arcane_agent_network_mode | default('pangolin') %}
+{% if _arcane_net_mode == 'pangolin' %}
 
   arcane-pangolin-client:
     image: docker.io/fosrl/pangolin-cli:{{ wazuh_pangolin_cli_version }}
@@ -200,18 +223,28 @@ services:
       - ./secrets/pangolin-client.env
     networks:
       - wazuh-net
+{% endif %}
 
   arcane-agent:
     image: ghcr.io/getarcaneapp/agent:{{ wazuh_arcane_agent_version }}
     container_name: {{ wazuh_name }}-arcane-agent
     restart: {{ wazuh_restart_policy }}
+{% if _arcane_net_mode == 'pangolin' %}
     network_mode: "service:arcane-pangolin-client"
     depends_on:
       - arcane-pangolin-client
+{% elif _arcane_net_mode == 'tailscale' %}
+    network_mode: "service:tailscale"
+    depends_on:
+      - tailscale
+{% else %}
+    networks:
+      - wazuh-net
+{% endif %}
     env_file:
       - ./secrets/arcane-agent.env
     volumes:
-      - {{ '/var/run/docker.sock' if wazuh_container_engine == 'docker' else '/run/podman/podman.sock' }}:/var/run/docker.sock
+      - {{ '/var/run/docker.sock' if wazuh_container_engine == 'docker' else (('/run/user/' ~ (wazuh_user_uid | default('1000')) ~ '/podman/podman.sock') if (wazuh_podman_rootless | default(false)) else '/run/podman/podman.sock') }}:/var/run/docker.sock
 {% endif %}
 
 secrets:
@@ -233,10 +266,7 @@ volumes:
   wazuh-manager-logs:
   wazuh-manager-queue:
   wazuh-manager-var-multigroups:
-  wazuh-manager-integrations:
-  wazuh-manager-active-response:
-  wazuh-manager-agentless:
-  wazuh-manager-wodles:
+  wazuh-manager-data:
   wazuh-dashboard-config:
   wazuh-dashboard-custom:
 {% if wazuh_tailscale_enabled %}

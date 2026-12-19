@@ -65,6 +65,26 @@
               wazuh_pocketid_bootstrap_enabled is true, so wazuh_pocketid_url and
               wazuh_pocketid_api_key must be set.
 
+        - name: Check for an existing Wazuh OIDC client in Pocket ID
+          ansible.builtin.uri:
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients?search={{ wazuh_pocketid_client_name | urlencode }}"
+            method: GET
+            headers:
+              X-API-Key: "{{ wazuh_pocketid_api_key }}"
+            status_code:
+              - 200
+            return_content: true
+          register: wazuh_pocketid_client_list
+          no_log: true
+
+        - name: Select existing Pocket ID client matching the configured name
+          ansible.builtin.set_fact:
+            wazuh_pocketid_existing_client: >-
+              {{ (wazuh_pocketid_client_list.json.data | default(wazuh_pocketid_client_list.json | default([])))
+                 | selectattr('name', 'equalto', wazuh_pocketid_client_name)
+                 | list | first | default({}) }}
+          no_log: true
+
         - name: Create Wazuh OIDC client in Pocket ID
           ansible.builtin.uri:
             url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients"
@@ -82,11 +102,18 @@
               - 201
             return_content: true
           register: wazuh_pocketid_client_create
+          when: wazuh_pocketid_existing_client.id is not defined
+          no_log: true
+
+        - name: Record Pocket ID client ID and any auto-created secret
+          ansible.builtin.set_fact:
+            wazuh_pocketid_client_id: "{{ wazuh_pocketid_existing_client.id | default(wazuh_pocketid_client_create.json.id) }}"
+            wazuh_pocketid_auto_secret: "{{ wazuh_pocketid_client_create.json.createdSecret.secret | default('') if (wazuh_pocketid_client_create.json is defined and wazuh_pocketid_client_create.json.createdSecret is mapping) else '' }}"
           no_log: true
 
         - name: Restrict Pocket ID OIDC client to allowed user groups
           ansible.builtin.uri:
-            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_create.json.id }}/allowed-user-groups"
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_id }}/allowed-user-groups"
             method: PUT
             headers:
               X-API-Key: "{{ wazuh_pocketid_api_key }}"
@@ -101,7 +128,22 @@
 
         - name: Generate client secret for Pocket ID OIDC client
           ansible.builtin.uri:
-            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_create.json.id }}/secret"
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_id }}/secrets"
+            method: POST
+            headers:
+              X-API-Key: "{{ wazuh_pocketid_api_key }}"
+            status_code:
+              - 200
+              - 201
+              - 404
+            return_content: true
+          register: wazuh_pocketid_secret_create
+          when: wazuh_pocketid_auto_secret | length == 0
+          no_log: true
+
+        - name: Fallback to legacy Pocket ID client secret endpoint if /secrets returned 404
+          ansible.builtin.uri:
+            url: "{{ (wazuh_pocketid_url | regex_replace('/$', '')) }}/api/oidc/clients/{{ wazuh_pocketid_client_id }}/secret"
             method: POST
             headers:
               X-API-Key: "{{ wazuh_pocketid_api_key }}"
@@ -109,7 +151,10 @@
               - 200
               - 201
             return_content: true
-          register: wazuh_pocketid_secret_create
+          register: wazuh_pocketid_secret_legacy
+          when:
+            - wazuh_pocketid_auto_secret | length == 0
+            - wazuh_pocketid_secret_create.status | default(0) == 404
           no_log: true
 
         - name: Persist Pocket ID OIDC client credentials
@@ -121,8 +166,16 @@
             content: >-
               {{
                 {
-                  'client_id': wazuh_pocketid_client_create.json.id,
-                  'client_secret': wazuh_pocketid_secret_create.json.secret,
+                  'client_id': wazuh_pocketid_client_id,
+                  'client_secret': (
+                    wazuh_pocketid_auto_secret
+                    if (wazuh_pocketid_auto_secret | length > 0)
+                    else (
+                      wazuh_pocketid_secret_legacy.json.secret
+                      if (wazuh_pocketid_secret_legacy.json is defined)
+                      else wazuh_pocketid_secret_create.json.secret
+                    )
+                  ),
                   'callback_url': wazuh_oidc_callback_url
                 } | to_nice_json
               }}
@@ -186,6 +239,16 @@
       register: wazuh_oidc_dashboards_config
       no_log: true
 
+    - name: Record whether OIDC Indexer or Dashboard configs changed in this play
+      ansible.builtin.set_fact:
+        wazuh_oidc_indexer_config_changed: >-
+          {{ (wazuh_oidc_indexer_config_changed | default(false) | bool)
+             or (wazuh_oidc_security_config.changed | default(false) | bool)
+             or (wazuh_oidc_roles_mapping.changed | default(false) | bool) }}
+        wazuh_oidc_dashboard_config_changed: >-
+          {{ (wazuh_oidc_dashboard_config_changed | default(false) | bool)
+             or (wazuh_oidc_dashboards_config.changed | default(false) | bool) }}
+
     - name: Apply OpenSearch Security configuration and verify health
       when: wazuh_oidc_apply_securityadmin | default(true) | bool
       block:
@@ -221,26 +284,82 @@
               {{ (not wazuh_oidc_applied_marker.stat.exists)
                  or ((wazuh_oidc_applied_raw.content | b64decode | trim) != (wazuh_oidc_security_hash.stdout | trim)) }}
 
-        - name: Apply OpenSearch Security configuration with securityadmin.sh
+        - name: Recreate Wazuh Indexer when OIDC security config changed
           ansible.builtin.command:
-            argv:
-              - "{{ wazuh_container_cli }}"
-              - exec
-              - -e
-              - JAVA_HOME=/usr/share/wazuh-indexer/jdk
-              - "{{ wazuh_name }}-indexer"
-              - /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh
-              - -cd
-              - /etc/wazuh-indexer/opensearch-security/
-              - -nhnv
-              - -cacert
-              - /etc/wazuh-indexer/certs/root-ca.pem
-              - -cert
-              - /etc/wazuh-indexer/certs/admin.pem
-              - -key
-              - /etc/wazuh-indexer/certs/admin-key.pem
-              - -h
-              - 127.0.0.1
+            argv: "{{ wazuh_compose_cmd + ['-f', wazuh_base_dir ~ '/compose.yml', 'up', '-d', '--force-recreate', '--no-deps', 'wazuh.indexer'] }}"
+            chdir: "{{ wazuh_base_dir }}"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          when: wazuh_oidc_indexer_config_changed | default(false) | bool
+          changed_when: true
+
+        - name: Inspect recreated Wazuh Indexer private bridge IP
+          ansible.builtin.command:
+            argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-indexer'] }}"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_indexer_recreate_ip
+          when: wazuh_oidc_indexer_config_changed | default(false) | bool
+          changed_when: false
+
+        - name: Wait for recreated Wazuh Indexer HTTPS endpoint before securityadmin.sh
+          ansible.builtin.command:
+            argv: >-
+              {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+                 + ['curl', '-ks', '-o', '/dev/null', '-w', '%{http_code}',
+                    'https://' ~ (wazuh_oidc_indexer_recreate_ip.stdout | trim) ~ ':9200'] }}
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          register: wazuh_oidc_indexer_recreate_health
+          until: wazuh_oidc_indexer_recreate_health.rc == 0 and (wazuh_oidc_indexer_recreate_health.stdout | trim) in ['200', '401']
+          retries: 24
+          delay: 5
+          when: wazuh_oidc_indexer_config_changed | default(false) | bool
+          changed_when: false
+
+        - name: Apply OpenSearch Security OIDC config with securityadmin.sh
+          ansible.builtin.command:
+            argv: >-
+              {{ wazuh_container_cli + [
+                   'exec',
+                   '-e', 'JAVA_HOME=/usr/share/wazuh-indexer/jdk',
+                   '-e', 'OPENSEARCH_CONF_DIR=/usr/share/wazuh-indexer/config',
+                   wazuh_name ~ '-indexer',
+                   '/usr/share/wazuh-indexer/plugins/wazuh-indexer-security/tools/securityadmin.sh',
+                   '-f', '/usr/share/wazuh-indexer/config/wazuh-indexer-security/config.yml',
+                   '-t', 'config',
+                   '-icl', '-nhnv',
+                   '-cacert', '/usr/share/wazuh-indexer/config/certs/root-ca.pem',
+                   '-cert', '/usr/share/wazuh-indexer/config/certs/admin.pem',
+                   '-key', '/usr/share/wazuh-indexer/config/certs/admin-key.pem',
+                   '-h', '127.0.0.1'
+                 ] }}
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          when: wazuh_oidc_needs_securityadmin | bool
+          changed_when: true
+
+        - name: Apply OpenSearch Security roles mapping with securityadmin.sh
+          ansible.builtin.command:
+            argv: >-
+              {{ wazuh_container_cli + [
+                   'exec',
+                   '-e', 'JAVA_HOME=/usr/share/wazuh-indexer/jdk',
+                   '-e', 'OPENSEARCH_CONF_DIR=/usr/share/wazuh-indexer/config',
+                   wazuh_name ~ '-indexer',
+                   '/usr/share/wazuh-indexer/plugins/wazuh-indexer-security/tools/securityadmin.sh',
+                   '-f', '/usr/share/wazuh-indexer/config/wazuh-indexer-security/roles_mapping.yml',
+                   '-t', 'rolesmapping',
+                   '-icl', '-nhnv',
+                   '-cacert', '/usr/share/wazuh-indexer/config/certs/root-ca.pem',
+                   '-cert', '/usr/share/wazuh-indexer/config/certs/admin.pem',
+                   '-key', '/usr/share/wazuh-indexer/config/certs/admin-key.pem',
+                   '-h', '127.0.0.1'
+                 ] }}
           become: true
           become_user: "{{ wazuh_engine_user }}"
           environment: "{{ wazuh_engine_env }}"
@@ -256,26 +375,133 @@
             content: "{{ wazuh_oidc_security_hash.stdout | trim }}\n"
           when: wazuh_oidc_needs_securityadmin | bool
 
-        - name: Restart Wazuh Dashboard when OIDC dashboard config changed
+        - name: Inspect Wazuh Manager private bridge IP for RBAC sync
           ansible.builtin.command:
-            argv:
-              - "{{ wazuh_container_cli }}"
-              - restart
-              - "{{ wazuh_name }}-dashboard"
+            argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-manager'] }}"
           become: true
           become_user: "{{ wazuh_engine_user }}"
           environment: "{{ wazuh_engine_env }}"
-          when: wazuh_oidc_dashboards_config.changed
+          register: wazuh_oidc_manager_ip
+          changed_when: false
+
+        - name: Idempotently map OpenSearch Security OIDC roles to Wazuh Manager RBAC
+          ansible.builtin.command:
+            argv: >-
+              {{ (['podman', 'unshare', '--rootless-netns'] if (wazuh_podman_rootless | default(false) | bool) else [])
+                 + ['python3', '-c', wazuh_oidc_manager_rbac_script] }}
+          vars:
+            wazuh_oidc_manager_rbac_script: |
+              import base64
+              import http.client
+              import json
+              import os
+              import pathlib
+              import socket
+              import ssl
+
+              manager_ip = os.environ["WAZUH_MANAGER_IP"].strip()
+              manager_port = int(os.environ.get("WAZUH_MANAGER_PORT", "55000"))
+              manager_sni = os.environ.get("WAZUH_MANAGER_SNI", "wazuh.manager").strip()
+              ca_cert = os.environ["WAZUH_CA_CERT"]
+              env_path = pathlib.Path(os.environ["WAZUH_MANAGER_ENV"])
+              api_pw = ""
+              for line in env_path.read_text(encoding="utf-8").splitlines():
+                  if line.startswith("WAZUH_MANAGER_API_PASSWORD="):
+                      api_pw = line.split("=", 1)[1].strip()
+                      break
+              if not api_pw:
+                  raise SystemExit("WAZUH_MANAGER_API_PASSWORD not found in manager.env")
+
+              ctx = ssl.create_default_context(cafile=ca_cert)
+              ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+              ctx.check_hostname = True
+              ctx.verify_mode = ssl.CERT_REQUIRED
+
+
+              class VerifiedIPHTTPSConnection(http.client.HTTPSConnection):
+                  def __init__(self, connect_host, port, sni_host, context, timeout=15):
+                      super().__init__(sni_host, port=port, timeout=timeout, context=context)
+                      self._connect_host = connect_host
+                      self._sni_host = sni_host
+
+                  def connect(self):
+                      sock = socket.create_connection((self._connect_host, self.port), self.timeout)
+                      try:
+                          self.sock = self._context.wrap_socket(sock, server_hostname=self._sni_host)
+                      except Exception:
+                          sock.close()
+                          raise
+
+
+              def api_call(method, path, headers=None, payload=None):
+                  data = json.dumps(payload).encode("utf-8") if payload is not None else None
+                  hdrs = dict(headers or {})
+                  if data is not None:
+                      hdrs.setdefault("Content-Type", "application/json")
+                  conn = VerifiedIPHTTPSConnection(manager_ip, manager_port, manager_sni, ctx, timeout=15)
+                  try:
+                      conn.request(method, path, body=data, headers=hdrs)
+                      resp = conn.getresponse()
+                      body = resp.read().decode("utf-8")
+                      if resp.status < 200 or resp.status >= 300:
+                          raise RuntimeError(f"HTTP {resp.status} for {method} {path}: {body}")
+                      return body
+                  finally:
+                      conn.close()
+
+              basic = base64.b64encode(f"wazuh:{api_pw}".encode("utf-8")).decode("ascii")
+              token = api_call("POST", "/security/user/authenticate?raw=true", {"Authorization": f"Basic {basic}"}).strip()
+              auth = {"Authorization": f"Bearer {token}"}
+
+              existing_rules = {
+                  r["name"]: r
+                  for r in json.loads(api_call("GET", "/security/rules", auth))["data"]["affected_items"]
+              }
+              desired = [
+                  ("oidc_all_access_admin", {"MATCH": {"roles": "all_access"}}, 1),
+                  ("oidc_readall_readonly", {"MATCH": {"roles": "readall"}}, 2),
+              ]
+              changed = False
+              for name, rule_body, role_id in desired:
+                  rule = existing_rules.get(name)
+                  if rule is None:
+                      created = json.loads(
+                          api_call("POST", "/security/rules", auth, {"name": name, "rule": rule_body})
+                      )["data"]["affected_items"][0]
+                      rule_id = created["id"]
+                      changed = True
+                  else:
+                      rule_id = rule["id"]
+                  if role_id not in (rule or {}).get("roles", []):
+                      api_call("POST", f"/security/roles/{role_id}/rules?rule_ids={rule_id}", auth)
+                      changed = True
+
+              print("CHANGED" if changed else "OK")
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: >-
+            {{ wazuh_engine_env | combine({
+                 'WAZUH_MANAGER_IP': wazuh_oidc_manager_ip.stdout | trim,
+                 'WAZUH_MANAGER_ENV': wazuh_base_dir ~ '/secrets/manager.env',
+                 'WAZUH_CA_CERT': wazuh_base_dir ~ '/config/certs/root-ca.pem'
+               }) }}
+          register: wazuh_oidc_manager_rbac_result
+          changed_when: "'CHANGED' in wazuh_oidc_manager_rbac_result.stdout"
+          no_log: true
+
+        - name: Recreate Wazuh Dashboard when OIDC dashboard config changed
+          ansible.builtin.command:
+            argv: "{{ wazuh_compose_cmd + ['-f', wazuh_base_dir ~ '/compose.yml', 'up', '-d', '--force-recreate', '--no-deps', 'wazuh.dashboard'] }}"
+            chdir: "{{ wazuh_base_dir }}"
+          become: true
+          become_user: "{{ wazuh_engine_user }}"
+          environment: "{{ wazuh_engine_env }}"
+          when: wazuh_oidc_dashboard_config_changed | default(false) | bool
           changed_when: true
 
         - name: Inspect Wazuh Indexer private bridge IP
           ansible.builtin.command:
-            argv:
-              - "{{ wazuh_container_cli }}"
-              - inspect
-              - --format
-              - "{{ wazuh_inspect_ip_format }}"
-              - "{{ wazuh_name }}-indexer"
+            argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-indexer'] }}"
           become: true
           become_user: "{{ wazuh_engine_user }}"
           environment: "{{ wazuh_engine_env }}"
@@ -284,12 +510,7 @@
 
         - name: Inspect Wazuh Dashboard private bridge IP
           ansible.builtin.command:
-            argv:
-              - "{{ wazuh_container_cli }}"
-              - inspect
-              - --format
-              - "{{ wazuh_inspect_ip_format }}"
-              - "{{ wazuh_name }}-dashboard"
+            argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-dashboard'] }}"
           become: true
           become_user: "{{ wazuh_engine_user }}"
           environment: "{{ wazuh_engine_env }}"

@@ -28,7 +28,7 @@ path = '''(^|/)vault\.ya?ml$'''
 id = "dotenv-secret"
 description = "Secret assignment in a dotenv file; real .env files belong in .gitignore and templates hold placeholders"
 regex = '''(?im)^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)[A-Z0-9_]*[ \t]*=[ \t]*["']?[^\s"'#]{8,}'''
-path = '''(^|/)\.env(\.[\w.-]+)?$'''
+path = '''(^|/)(\.env(\.[\w.-]+)?|[\w.-]+\.env(\.example|\.sample|\.dist)?)$'''
 keywords = ["pass", "secret", "token", "key", "credential"]
 
   [[rules.allowlists]]
@@ -42,7 +42,7 @@ keywords = ["pass", "secret", "token", "key", "credential"]
 [[rules]]
 id = "local-secret-store"
 description = "File from a local secret store, vault password file, or runtime secret artifact was committed; remove it and rotate its contents"
-path = '''(^|/)(\.generated_secrets/|secrets/|\.vault[-_]pass(word)?(\.txt)?$|acme\.json$|oidc-client\.json$|newt-config\.json$)'''
+path = '''(^|/)(\.generated_secrets/|secrets/|\.vault[-_]pass(word)?(\.txt)?$|acme\.json$|oidc-client\.json$|newt-config\.json$|authd\.pass$|client\.keys$)'''
 
 [[rules]]
 id = "tailscale-auth-key"

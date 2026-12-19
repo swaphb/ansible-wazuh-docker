@@ -1,10 +1,17 @@
-# Local inventory and secrets
+# Local inventory, secrets, and personal debug notes
 inventory/hosts.yml
 group_vars/wazuh.yml
 host_vars/
+DEBUG_LOG.md
 *.retry
 .vault_pass
 .vault_pass*
+secrets/
+*.env
+!*.env.example
+authd.pass
+client.keys
+*.pem
 
 # Python
 __pycache__/

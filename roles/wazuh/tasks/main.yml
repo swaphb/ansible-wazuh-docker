@@ -2,8 +2,8 @@
 - name: Assert the OS family is supported
   ansible.builtin.assert:
     that:
-      - ansible_os_family in ['Debian', 'RedHat']
-    fail_msg: "Unsupported OS family: {{ ansible_os_family }}. Supported families: Debian, RedHat."
+      - ansible_facts['os_family'] in ['Debian', 'RedHat']
+    fail_msg: "Unsupported OS family: {{ ansible_facts['os_family'] }}. Supported families: Debian, RedHat."
   tags:
     - always
 
@@ -11,12 +11,12 @@
   ansible.builtin.assert:
     that:
       - wazuh_container_engine in ['docker', 'podman']
-      - wazuh_container_engine != 'podman' or ansible_os_family == 'RedHat'
+      - wazuh_container_engine != 'podman' or ansible_facts['os_family'] == 'RedHat'
       - not (wazuh_podman_rootless | bool) or wazuh_container_engine == 'podman'
-      - not (wazuh_podman_rootless | bool and wazuh_arcane_agent_enabled | bool)
+      - not (wazuh_podman_rootless | bool and wazuh_arcane_agent_enabled | bool and wazuh_arcane_agent_network_mode == 'pangolin')
       - not (wazuh_podman_rootless | bool and wazuh_tailscale_enabled | bool and not (wazuh_tailscale_userspace | bool))
     fail_msg: >-
-      Unsupported engine combination: {{ ansible_os_family }} / {{ wazuh_container_engine }} /
+      Unsupported engine combination: {{ ansible_facts['os_family'] }} / {{ wazuh_container_engine }} /
       rootless={{ wazuh_podman_rootless }} / arcane_agent={{ wazuh_arcane_agent_enabled }} /
       tailscale={{ wazuh_tailscale_enabled }} (userspace={{ wazuh_tailscale_userspace }}).
       Podman is supported on RedHat-family hosts only, and rootless Podman cannot run the
@@ -27,13 +27,13 @@
 - name: Assert the firewall and ingress backend combination is supported
   ansible.builtin.assert:
     that:
-      - wazuh_firewall_backend == ('firewalld' if ansible_os_family == 'RedHat' else 'ufw')
+      - wazuh_firewall_backend == ('firewalld' if ansible_facts['os_family'] == 'RedHat' else 'ufw')
       - wazuh_ingress_backend in ['docker-user', 'nftables', 'host-input']
       - wazuh_ingress_backend != 'docker-user' or (wazuh_firewall_backend == 'ufw' and wazuh_container_engine == 'docker')
       - wazuh_ingress_backend != 'host-input' or (wazuh_container_engine == 'podman' and wazuh_podman_rootless | bool)
       - wazuh_published_port_audit in ['warn', 'fail', 'off']
     fail_msg: >-
-      Unsupported combination: {{ ansible_os_family }} / {{ wazuh_firewall_backend }} /
+      Unsupported combination: {{ ansible_facts['os_family'] }} / {{ wazuh_firewall_backend }} /
       {{ wazuh_container_engine }} (rootless={{ wazuh_podman_rootless }}) / ingress {{ wazuh_ingress_backend }}.
   tags:
     - always
@@ -76,17 +76,20 @@
   tags:
     - always
 
-- name: Assert Arcane Agent and Pangolin CLI configuration is valid when enabled
+- name: Assert Arcane Agent configuration is valid when enabled
   ansible.builtin.assert:
     that:
+      - wazuh_arcane_agent_network_mode in ['pangolin', 'tailscale', 'standalone']
       - wazuh_arcane_agent_token | length > 0
       - wazuh_arcane_agent_transport in ['auto', 'grpc', 'websocket', 'poll']
-      - wazuh_pangolin_client_endpoint | length > 0
-      - wazuh_pangolin_client_id | length > 0
-      - wazuh_pangolin_client_secret | length > 0
+      - wazuh_arcane_agent_network_mode != 'pangolin' or (wazuh_pangolin_client_endpoint | length > 0 and wazuh_pangolin_client_id | length > 0 and wazuh_pangolin_client_secret | length > 0)
+      - wazuh_arcane_agent_network_mode != 'tailscale' or (wazuh_tailscale_enabled | bool and not (wazuh_tailscale_userspace | bool))
     fail_msg: >-
       Arcane Agent requires wazuh_arcane_agent_token, a valid wazuh_arcane_agent_transport,
-      wazuh_pangolin_client_endpoint, wazuh_pangolin_client_id, and wazuh_pangolin_client_secret.
+      and wazuh_arcane_agent_network_mode in ['pangolin', 'tailscale', 'standalone'].
+      Mode 'pangolin' requires wazuh_pangolin_client_endpoint, wazuh_pangolin_client_id, and
+      wazuh_pangolin_client_secret; mode 'tailscale' requires wazuh_tailscale_enabled: true
+      with kernel-mode Tailscale (wazuh_tailscale_userspace: false).
   when: wazuh_arcane_agent_enabled | bool
   tags:
     - always
@@ -112,7 +115,12 @@
     - always
 
 - name: Bootstrap the non-root service user
-  ansible.builtin.include_tasks: user.yml
+  ansible.builtin.include_tasks:
+    file: user.yml
+    apply:
+      tags:
+        - user
+        - bootstrap
   tags:
     - user
     - bootstrap
@@ -126,13 +134,13 @@
 
 - name: Derive engine facts
   ansible.builtin.set_fact:
-    wazuh_user_uid: "{{ getent_passwd[wazuh_user][1] }}"
+    wazuh_user_uid: "{{ ansible_facts['getent_passwd'][wazuh_user][1] }}"
     wazuh_container_cli: ["{{ wazuh_container_engine }}"]
     wazuh_compose_cmd: "{{ ['docker', 'compose'] if wazuh_container_engine == 'docker' else ['/usr/local/bin/docker-compose'] }}"
     wazuh_engine_user: "{{ wazuh_user if wazuh_podman_rootless | bool else 'root' }}"
     wazuh_selinux_active: >-
-      {{ wazuh_selinux_manage | bool and ansible_selinux is mapping
-         and ansible_selinux.status | default('disabled') == 'enabled' }}
+      {{ wazuh_selinux_manage | bool and (ansible_facts['selinux'] | default({})) is mapping
+         and (ansible_facts['selinux'] | default({})).status | default('disabled') == 'enabled' }}
   tags:
     - always
 
@@ -209,7 +217,12 @@
     - always
 
 - name: Install and configure Docker
-  ansible.builtin.include_tasks: engine_docker.yml
+  ansible.builtin.include_tasks:
+    file: engine_docker.yml
+    apply:
+      tags:
+        - engine
+        - docker
   when:
     - wazuh_install_engine | bool
     - wazuh_container_engine == 'docker'
@@ -218,7 +231,12 @@
     - docker
 
 - name: Install and configure Podman
-  ansible.builtin.include_tasks: engine_podman.yml
+  ansible.builtin.include_tasks:
+    file: engine_podman.yml
+    apply:
+      tags:
+        - engine
+        - podman
   when:
     - wazuh_install_engine | bool
     - wazuh_container_engine == 'podman'
@@ -227,13 +245,21 @@
     - podman
 
 - name: Configure SELinux labels and booleans
-  ansible.builtin.include_tasks: selinux.yml
+  ansible.builtin.include_tasks:
+    file: selinux.yml
+    apply:
+      tags:
+        - selinux
   when: wazuh_selinux_active | bool
   tags:
     - selinux
 
 - name: Configure host hardening
-  ansible.builtin.include_tasks: hardening.yml
+  ansible.builtin.include_tasks:
+    file: hardening.yml
+    apply:
+      tags:
+        - hardening
   tags:
     - hardening
 
@@ -257,7 +283,11 @@
     - firewall
 
 - name: Configure UFW host firewall
-  ansible.builtin.include_tasks: firewall_ufw.yml
+  ansible.builtin.include_tasks:
+    file: firewall_ufw.yml
+    apply:
+      tags:
+        - firewall
   when:
     - wazuh_firewall_enabled | bool
     - wazuh_firewall_backend == 'ufw'
@@ -265,7 +295,11 @@
     - firewall
 
 - name: Configure firewalld host firewall
-  ansible.builtin.include_tasks: firewall_firewalld.yml
+  ansible.builtin.include_tasks:
+    file: firewall_firewalld.yml
+    apply:
+      tags:
+        - firewall
   when:
     - wazuh_firewall_enabled | bool
     - wazuh_firewall_backend == 'firewalld'
@@ -306,7 +340,12 @@
           remove this service's {{ wazuh_ingress_stale_backends | join(', ') }} artifacts.
 
     - name: Apply the selected ingress backend
-      ansible.builtin.include_tasks: "ingress_{{ wazuh_ingress_backend | replace('-', '_') }}.yml"
+      ansible.builtin.include_tasks:
+        file: "ingress_{{ wazuh_ingress_backend | replace('-', '_') }}.yml"
+        apply:
+          tags:
+            - firewall
+            - ingress
       vars:
         wazuh_ingress_state: present
 
@@ -357,23 +396,40 @@
         - not ansible_check_mode
 
     - name: Tear down this service's artifacts in other backends
-      ansible.builtin.include_tasks: "ingress_{{ item | replace('-', '_') }}.yml"
+      ansible.builtin.include_tasks:
+        file: "ingress_{{ item | replace('-', '_') }}.yml"
+        apply:
+          tags:
+            - firewall
+            - ingress
       loop: "{{ wazuh_ingress_stale_backends }}"
       vars:
         wazuh_ingress_state: absent
 
 - name: Deploy and verify the Wazuh stack
-  ansible.builtin.include_tasks: wazuh.yml
+  ansible.builtin.include_tasks:
+    file: wazuh.yml
+    apply:
+      tags:
+        - wazuh
   tags:
     - wazuh
 
 - name: Configure OIDC and Pocket ID authentication
-  ansible.builtin.include_tasks: oidc.yml
+  ansible.builtin.include_tasks:
+    file: oidc.yml
+    apply:
+      tags:
+        - oidc
   when: wazuh_oidc_enabled | bool
   tags:
     - oidc
 
 - name: Record published ports and run the published-port audit
-  ansible.builtin.include_tasks: audit.yml
+  ansible.builtin.include_tasks:
+    file: audit.yml
+    apply:
+      tags:
+        - audit
   tags:
     - audit

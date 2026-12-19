@@ -32,7 +32,8 @@
     path: /dev/net/tun
   register: wazuh_tun_device
   when: >-
-    (wazuh_arcane_agent_enabled | default(false) | bool)
+    ((wazuh_arcane_agent_enabled | default(false) | bool)
+     and (wazuh_arcane_agent_network_mode | default('pangolin') == 'pangolin'))
     or ((wazuh_tailscale_enabled | default(false) | bool)
         and not (wazuh_tailscale_userspace | default(false) | bool))
 
@@ -45,7 +46,8 @@
       On Proxmox LXC, enable TUN passthrough on the host:
       pct set <CTID> --dev0 /dev/net/tun
   when: >-
-    (wazuh_arcane_agent_enabled | default(false) | bool)
+    ((wazuh_arcane_agent_enabled | default(false) | bool)
+     and (wazuh_arcane_agent_network_mode | default('pangolin') == 'pangolin'))
     or ((wazuh_tailscale_enabled | default(false) | bool)
         and not (wazuh_tailscale_userspace | default(false) | bool))
 
@@ -135,9 +137,30 @@
         import string
 
         secrets_dir = pathlib.Path(os.environ["WAZUH_SECRETS_DIR"])
-        symbols = ".-_*+?!"
+        symbols = ".,_+:@%^=~-"
+        allowed = set(string.ascii_uppercase + string.ascii_lowercase + string.digits + symbols)
         alphabet = string.ascii_uppercase + string.ascii_lowercase + string.digits + symbols
         rng = secrets.SystemRandom()
+
+        def valid_password(pw):
+            if not pw or not (12 <= len(pw) <= 64):
+                return False
+            if any(c not in allowed for c in pw):
+                return False
+            return (
+                any(c in string.ascii_uppercase for c in pw)
+                and any(c in string.ascii_lowercase for c in pw)
+                and any(c in string.digits for c in pw)
+                and any(c in symbols for c in pw)
+            )
+
+        def pick_password(override, *candidates):
+            if override:
+                return override
+            for candidate in candidates:
+                if valid_password(candidate):
+                    return candidate
+            return gen_password()
 
         def gen_password(length=24):
             chars = (
@@ -163,55 +186,51 @@
         existing_manager = parse_env(secrets_dir / "manager.env")
         existing_dashboard = parse_env(secrets_dir / "dashboard.env")
 
-        admin_pw = (
-            os.environ.get("OVR_ADMIN_PW")
-            or existing_indexer.get("INDEXER_PASSWORD")
-            or gen_password()
+        admin_pw = pick_password(
+            os.environ.get("OVR_ADMIN_PW"),
+            existing_indexer.get("WAZUH_INDEXER_ADMIN_PASSWORD"),
+            existing_indexer.get("INDEXER_PASSWORD"),
         )
-        kibana_pw = (
-            os.environ.get("OVR_KIBANA_PW")
-            or existing_indexer.get("KIBANASERVER_PASSWORD")
-            or existing_dashboard.get("DASHBOARD_PASSWORD")
-            or gen_password()
+        kibana_pw = pick_password(
+            os.environ.get("OVR_KIBANA_PW"),
+            existing_indexer.get("WAZUH_INDEXER_KIBANASERVER_PASSWORD"),
+            existing_dashboard.get("WAZUH_INDEXER_KIBANASERVER_PASSWORD"),
+            existing_indexer.get("KIBANASERVER_PASSWORD"),
+            existing_dashboard.get("DASHBOARD_PASSWORD"),
         )
-        manager_pw = (
-            os.environ.get("OVR_MANAGER_PW")
-            or existing_indexer.get("MANAGER_PASSWORD")
-            or gen_password()
+        manager_pw = pick_password(
+            os.environ.get("OVR_MANAGER_PW"),
+            existing_indexer.get("WAZUH_INDEXER_MANAGER_PASSWORD"),
+            existing_manager.get("WAZUH_INDEXER_MANAGER_PASSWORD"),
+            existing_indexer.get("MANAGER_PASSWORD"),
         )
-        api_pw = (
-            os.environ.get("OVR_API_PW")
-            or existing_manager.get("WAZUH_API_PASSWORD")
-            or gen_password()
+        api_pw = pick_password(
+            os.environ.get("OVR_API_PW"),
+            existing_manager.get("WAZUH_MANAGER_API_PASSWORD"),
+            existing_manager.get("WAZUH_API_PASSWORD"),
         )
-        wui_pw = (
-            os.environ.get("OVR_WUI_PW")
-            or existing_manager.get("API_PASSWORD")
-            or existing_dashboard.get("API_PASSWORD")
-            or gen_password()
+        wui_pw = pick_password(
+            os.environ.get("OVR_WUI_PW"),
+            existing_manager.get("WAZUH_MANAGER_WUI_PASSWORD"),
+            existing_dashboard.get("WAZUH_MANAGER_WUI_PASSWORD"),
+            existing_manager.get("API_PASSWORD"),
+            existing_dashboard.get("API_PASSWORD"),
         )
 
         files = {
             "indexer.env": (
-                f"INDEXER_USERNAME=admin\n"
-                f"INDEXER_PASSWORD={admin_pw}\n"
-                f"KIBANASERVER_PASSWORD={kibana_pw}\n"
-                f"MANAGER_PASSWORD={manager_pw}\n"
+                f"WAZUH_INDEXER_ADMIN_PASSWORD={admin_pw}\n"
+                f"WAZUH_INDEXER_KIBANASERVER_PASSWORD={kibana_pw}\n"
+                f"WAZUH_INDEXER_MANAGER_PASSWORD={manager_pw}\n"
             ),
             "manager.env": (
-                f"INDEXER_USERNAME=admin\n"
-                f"INDEXER_PASSWORD={admin_pw}\n"
-                f"API_USERNAME=wazuh-wui\n"
-                f"API_PASSWORD={wui_pw}\n"
-                f"WAZUH_API_PASSWORD={api_pw}\n"
+                f"WAZUH_INDEXER_MANAGER_PASSWORD={manager_pw}\n"
+                f"WAZUH_MANAGER_API_PASSWORD={api_pw}\n"
+                f"WAZUH_MANAGER_WUI_PASSWORD={wui_pw}\n"
             ),
             "dashboard.env": (
-                f"INDEXER_USERNAME=admin\n"
-                f"INDEXER_PASSWORD={admin_pw}\n"
-                f"DASHBOARD_USERNAME=kibanaserver\n"
-                f"DASHBOARD_PASSWORD={kibana_pw}\n"
-                f"API_USERNAME=wazuh-wui\n"
-                f"API_PASSWORD={wui_pw}\n"
+                f"WAZUH_INDEXER_KIBANASERVER_PASSWORD={kibana_pw}\n"
+                f"WAZUH_MANAGER_WUI_PASSWORD={wui_pw}\n"
             ),
         }
 
@@ -269,18 +288,24 @@
             subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
         def format_san_list(entries):
-            seen = []
+            seen = set()
             formatted = []
             for raw in entries:
                 item = str(raw).strip()
-                if not item or item in seen:
+                if not item:
                     continue
-                seen.append(item)
-                try:
-                    ipaddress.ip_address(item)
-                    formatted.append(f"IP:{item}")
-                except ValueError:
-                    formatted.append(f"DNS:{item}")
+                if item.startswith(("DNS:", "IP:")):
+                    entry = item
+                else:
+                    try:
+                        ipaddress.ip_address(item)
+                        entry = f"IP:{item}"
+                    except ValueError:
+                        entry = f"DNS:{item}"
+                if entry in seen:
+                    continue
+                seen.add(entry)
+                formatted.append(entry)
             return ",".join(formatted)
 
         ca_key = certs_dir / "root-ca-key.pem"
@@ -298,7 +323,7 @@
             changed = True
 
         def ensure_leaf(name, cn, eku, sans=None, append_ca_chain=False):
-            nonlocal changed
+            global changed
             key_path = certs_dir / f"{name}-key.pem"
             cert_path = certs_dir / f"{name}.pem"
             if key_path.exists() and cert_path.exists():
@@ -464,7 +489,9 @@
       PANGOLIN_ENDPOINT={{ wazuh_pangolin_client_endpoint }}
       CLIENT_ID={{ wazuh_pangolin_client_id }}
       CLIENT_SECRET={{ wazuh_pangolin_client_secret }}
-  when: wazuh_arcane_agent_enabled | bool
+  when:
+    - wazuh_arcane_agent_enabled | bool
+    - wazuh_arcane_agent_network_mode == 'pangolin'
   no_log: true
 
 - name: Render Arcane Agent environment file
@@ -474,20 +501,28 @@
     group: "{{ wazuh_engine_user }}"
     mode: "0600"
     content: |
-      AGENT_MODE=true
-      AGENT_TOKEN={{ wazuh_arcane_agent_token }}
-      AGENT_TRANSPORT={{ wazuh_arcane_agent_transport | default('auto') }}
+      ARCANE_AGENT=true
+      ARCANE_AGENT_TOKEN={{ wazuh_arcane_agent_token }}
+      ARCANE_AGENT_TRANSPORT={{ wazuh_arcane_agent_transport | default('auto') }}
       {% if wazuh_arcane_manager_url | default('') | length > 0 %}
-      MANAGER_API_URL={{ wazuh_arcane_manager_url }}
+      ARCANE_MANAGER_API_URL={{ wazuh_arcane_manager_url }}
       {% endif %}
   when: wazuh_arcane_agent_enabled | bool
   no_log: true
 
 - name: Prepare OIDC configuration files before starting Compose stack
-  ansible.builtin.include_tasks: oidc.yml
+  ansible.builtin.include_tasks:
+    file: oidc.yml
+    apply:
+      tags:
+        - wazuh
+        - oidc
   vars:
     wazuh_oidc_apply_securityadmin: false
   when: wazuh_oidc_enabled | default(false) | bool
+  tags:
+    - wazuh
+    - oidc
 
 - name: Flush handlers before starting Wazuh containers
   ansible.builtin.meta: flush_handlers
@@ -502,7 +537,7 @@
 
 - name: Start Wazuh Compose stack
   ansible.builtin.command:
-    argv: "{{ wazuh_compose_cmd + ['-f', wazuh_base_dir ~ '/compose.yml', 'up', '-d', '--remove-orphans'] }}"
+    argv: "{{ wazuh_compose_cmd + ['-f', wazuh_base_dir ~ '/compose.yml', 'up', '-d', '--remove-orphans'] + (['--force-recreate'] if (wazuh_creds_result.changed | default(false)) else []) }}"
     chdir: "{{ wazuh_base_dir }}"
   become: true
   become_user: "{{ wazuh_engine_user }}"
@@ -511,12 +546,7 @@
 
 - name: Inspect Wazuh Indexer private bridge IP
   ansible.builtin.command:
-    argv:
-      - "{{ wazuh_container_cli }}"
-      - inspect
-      - --format
-      - "{{ wazuh_inspect_ip_format }}"
-      - "{{ wazuh_name }}-indexer"
+    argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-indexer'] }}"
   become: true
   become_user: "{{ wazuh_engine_user }}"
   environment: "{{ wazuh_engine_env }}"
@@ -540,12 +570,7 @@
 
 - name: Inspect Wazuh Dashboard private bridge IP
   ansible.builtin.command:
-    argv:
-      - "{{ wazuh_container_cli }}"
-      - inspect
-      - --format
-      - "{{ wazuh_inspect_ip_format }}"
-      - "{{ wazuh_name }}-dashboard"
+    argv: "{{ wazuh_container_cli + ['inspect', '--format', wazuh_inspect_ip_format, wazuh_name ~ '-dashboard'] }}"
   become: true
   become_user: "{{ wazuh_engine_user }}"
   environment: "{{ wazuh_engine_env }}"

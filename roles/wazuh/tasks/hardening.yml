@@ -2,13 +2,13 @@
 - name: Configure EPEL and Fail2ban on RHEL-family hosts
   when:
     - wazuh_fail2ban_enabled | bool
-    - ansible_os_family == 'RedHat'
+    - ansible_facts['os_family'] == 'RedHat'
   block:
     - name: Enable CRB on Rocky, Alma, and CentOS Stream
       ansible.builtin.command:
         argv: [dnf, config-manager, --set-enabled, crb]
       changed_when: false
-      when: ansible_distribution in ['Rocky', 'AlmaLinux', 'CentOS']
+      when: ansible_facts['distribution'] in ['Rocky', 'AlmaLinux', 'CentOS']
 
     - name: Enable CodeReady Builder on RHEL
       ansible.builtin.command:
@@ -16,26 +16,26 @@
           - subscription-manager
           - repos
           - --enable
-          - "codeready-builder-for-rhel-{{ ansible_distribution_major_version }}-{{ ansible_architecture }}-rpms"
+          - "codeready-builder-for-rhel-{{ ansible_facts['distribution_major_version'] }}-{{ ansible_facts['architecture'] }}-rpms"
       changed_when: false
-      when: ansible_distribution == 'RedHat'
+      when: ansible_facts['distribution'] == 'RedHat'
 
     - name: Install EPEL from the distribution repositories
       ansible.builtin.package:
         name: epel-release
         state: present
-      when: ansible_distribution in ['Rocky', 'AlmaLinux', 'CentOS']
+      when: ansible_facts['distribution'] in ['Rocky', 'AlmaLinux', 'CentOS']
 
     - name: Trust the EPEL signing key on RHEL
       ansible.builtin.rpm_key:
-        key: "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-{{ ansible_distribution_major_version }}"
-      when: ansible_distribution == 'RedHat'
+        key: "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-{{ ansible_facts['distribution_major_version'] }}"
+      when: ansible_facts['distribution'] == 'RedHat'
 
     - name: Install EPEL on RHEL
       ansible.builtin.dnf:
-        name: "https://dl.fedoraproject.org/pub/epel/epel-release-latest-{{ ansible_distribution_major_version }}.noarch.rpm"
+        name: "https://dl.fedoraproject.org/pub/epel/epel-release-latest-{{ ansible_facts['distribution_major_version'] }}.noarch.rpm"
         state: present
-      when: ansible_distribution == 'RedHat'
+      when: ansible_facts['distribution'] == 'RedHat'
 
 - name: Install and configure Fail2ban
   when: wazuh_fail2ban_enabled | bool
@@ -65,7 +65,7 @@
 - name: Configure automatic security updates on Debian/Ubuntu
   when:
     - wazuh_unattended_upgrades_enabled | bool
-    - ansible_os_family == 'Debian'
+    - ansible_facts['os_family'] == 'Debian'
   block:
     - name: Install unattended-upgrades and apt-listchanges
       ansible.builtin.apt:
@@ -95,11 +95,11 @@
 - name: Configure automatic security updates on RHEL-family hosts
   when:
     - wazuh_unattended_upgrades_enabled | bool
-    - ansible_os_family == 'RedHat'
+    - ansible_facts['os_family'] == 'RedHat'
   block:
     - name: Install dnf automatic security updater
       ansible.builtin.package:
-        name: "{{ 'dnf5-plugin-automatic' if ansible_pkg_mgr == 'dnf5' else 'dnf-automatic' }}"
+        name: "{{ 'dnf5-plugin-automatic' if ansible_facts['pkg_mgr'] == 'dnf5' else 'dnf-automatic' }}"
         state: present
 
     - name: Render dnf automatic configuration
@@ -112,6 +112,6 @@
 
     - name: Start and enable dnf automatic timer
       ansible.builtin.systemd:
-        name: "{{ 'dnf5-automatic.timer' if ansible_pkg_mgr == 'dnf5' else 'dnf-automatic.timer' }}"
+        name: "{{ 'dnf5-automatic.timer' if ansible_facts['pkg_mgr'] == 'dnf5' else 'dnf-automatic.timer' }}"
         state: started
         enabled: true

@@ -22,7 +22,7 @@ wazuh_compose_sha256:
   aarch64: "e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce"
 
 # Container engine and OS defaults
-wazuh_container_engine: "{{ 'podman' if ansible_os_family == 'RedHat' else 'docker' }}"
+wazuh_container_engine: "{{ 'podman' if ansible_facts['os_family'] == 'RedHat' else 'docker' }}"
 wazuh_podman_rootless: false
 wazuh_install_engine: "{{ wazuh_install_docker | default(true) }}"
 wazuh_docker_replace_podman: true
@@ -71,7 +71,8 @@ wazuh_tailscale_userspace: false
 wazuh_tailscale_expose_agents: true
 wazuh_tailscale_extra_args: ""
 
-# Arcane Agent + Pangolin machine client
+# Arcane Agent (network_mode: "pangolin" | "tailscale" | "standalone")
+wazuh_arcane_agent_network_mode: "pangolin"
 wazuh_arcane_agent_token: ""
 wazuh_arcane_agent_transport: "auto"
 wazuh_arcane_manager_url: ""
@@ -97,7 +98,7 @@ wazuh_pocketid_client_name: "Wazuh"
 wazuh_pocketid_allowed_user_groups: []
 
 # Host firewall and published-port ingress
-wazuh_firewall_backend: "{{ 'firewalld' if ansible_os_family == 'RedHat' else 'ufw' }}"
+wazuh_firewall_backend: "{{ 'firewalld' if ansible_facts['os_family'] == 'RedHat' else 'ufw' }}"
 wazuh_firewall_enabled: "{{ wazuh_ufw_enabled | default(true) }}"
 wazuh_firewall_rules: "{{ wazuh_ufw_rules | default([]) }}"
 wazuh_firewall_ssh_from: "{{ wazuh_ufw_ssh_from | default(['any']) }}"
@@ -107,7 +108,7 @@ wazuh_firewalld_zone: ""
 
 wazuh_ingress_backend: >-
   {{ 'host-input' if (wazuh_container_engine == 'podman' and wazuh_podman_rootless)
-     else ('nftables' if ansible_os_family == 'RedHat' else 'docker-user') }}
+     else ('nftables' if ansible_facts['os_family'] == 'RedHat' else 'docker-user') }}
 wazuh_ingress_backend_migrate: false
 wazuh_docker_user_takeover: false
 wazuh_published_port_audit: warn
